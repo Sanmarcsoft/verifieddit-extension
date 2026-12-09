@@ -5,7 +5,7 @@
 
 import 'c2pa'
 import { validateUrl as c2paValidateUrl } from './c2paProxy'
-import { init as initTrustlist, checkTrustListInclusion, refreshTrustLists, checkTSATrustListInclusion, trustAnchorsPem } from './trustlist'
+import { init as initTrustlist, checkTrustListInclusion, refreshTrustLists, checkTSATrustListInclusion, trustAnchorsPem, isTrustAnchorDer, trustAnchorIssuerOf } from './trustlist'
 import { type C2paError, type C2paResult } from './c2pa'
 // Value import, so it must come from the side-effect-free wire module: pulling
 // it from './c2pa' would run the WASM engine's init() inside this service
@@ -28,14 +28,23 @@ import {
   MSG_GET_ID, MSG_L3_INSPECT_URL, MSG_REMOTE_INSPECT_URL, MSG_FORWARD_TO_CONTENT, REMOTE_VALIDATION_LINK,
   MSG_VALIDATE_URL, AWAIT_ASYNC_RESPONSE, MSG_C2PA_RESULT_FROM_CONTEXT, AUTO_SCAN_DEFAULT, MSG_AUTO_SCAN_UPDATED,
   MSG_SET_MANIFEST_STORE_PROBE, MANIFEST_STORE_PROBE_KEY, MSG_OPEN_OVERLAY, PORT_OVERLAY_FRAME, MSG_RELAY_READY, MSG_CLAIM_OVERLAY_FRAME, MSG_RELAY_CLAIMED,
-  TRUSTLIST_UPDATE_INTERVAL, MSG_REQUEST_C2PA_ENTRIES
+  TRUSTLIST_UPDATE_INTERVAL, MSG_REQUEST_C2PA_ENTRIES,
+  REVOCATION_LIST_URL, REVOCATION_LIST_KEY, REVOCATION_LIST_ALARM, REVOCATION_LIST_INTERVAL, REVOCATION_LIST_URL_OVERRIDE_KEY,
+  LIVE_OCSP_KEY, LIVE_OCSP_DEFAULT, LIVE_OCSP_URL
 } from './constants'
+import { devRevocationKeys, isDevFixtureBuild } from './revocationDevKeys'
+import {
+  appendCodes, loadRevocationList, refreshRevocationList, revocationCodesFor, revocationKeys,
+  type ListStore, type StoredRevocationList
+} from './revocationClient'
 import { sendMessageToAllTabs } from './utils'
 
-// Engine differences all live in one module now (#149). IS_FIREFOX still folds
+// Engine differences all live in one module now (#149). ENGINE_IN_BACKGROUND folds
 // to a literal here — rollup propagates it across the module boundary and terser
 // drops the dead branch, which package-firefox.mjs asserts on the built bundle.
-import { IS_FIREFOX } from './platform'
+import { ENGINE_IN_BACKGROUND, contextMenusApi } from './platform'
+import { installVerifyMenu, retitleVerifyMenu, type VerifyClickInfo } from './contextMenu'
+import { t, onLocaleChange } from './i18n'
 // rc11.6 / #83 — Intentionally NOT importing verifiedditApi. rc12 shipped
 // an anonymous cross-origin fallback that fired on every unsigned image;
 // that is a security / privacy surface and must not run in production
@@ -71,19 +80,21 @@ chrome.runtime.onInstalled.addListener(function (details) {
     })
   } else if (details.reason === 'chrome_update') {
   }
-  // Context-menu creation now happens unconditionally at SW startup (see the
-  // top-level removeAll -> createContextMenu below), which also covers install.
+  // Context-menu creation now happens unconditionally at background startup
+  // (see installVerifyMenu at the bottom of this file), which also covers install.
   // Calling it here too would race that and throw "duplicate id".
 })
 
-function createContextMenu (): void {
-  chrome.contextMenus.create({
-    id: 'validateMediaElement',
-    title: 'Verify with Verifieddit.',
-    contexts: ['audio', 'image', 'video'],
-    documentUrlPatterns: ['<all_urls>']
-  })
-}
+// The right-click menu, where the platform has one. Firefox for Android (#167)
+// and Safari for iOS (#168) have no context menus API at all; there this is
+// undefined, the item is simply absent, and the popup and auto-scan are the ways
+// in. Never reach for chrome.contextMenus directly: at module scope a TypeError
+// here would stop every listener below it from registering, the engine's included.
+const verifyMenu = contextMenusApi()
+
+// The menu keeps the words it was created with, so a language change (or the
+// saved choice arriving after start-up) renames it.
+onLocaleChange(() => { retitleVerifyMenu(verifyMenu, t('menu.verify')) })
 
 function emitVerifyCompleted (c2paResult: C2paResult | C2paError, mediaType: MediaType): void {
   const isError = c2paResult instanceof Error
@@ -106,7 +117,7 @@ function emitVerifyCompleted (c2paResult: C2paResult | C2paError, mediaType: Med
   })
 }
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+function onVerifyMenuClicked (info: VerifyClickInfo, tab?: chrome.tabs.Tab): void {
   const url = info.srcUrl
   if (url == null) {
     return
@@ -133,7 +144,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       chrome.tabs.sendMessage(tab.id, message).catch(() => { /* tab may not have a content-script listener */ })
     }
   })
-})
+}
 
 /**
  * Overlay-frame relay ports, keyed by tab (#149).
@@ -257,7 +268,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     // Flatten Errors before they cross the port — see C2paErrorWire in c2pa.ts.
     // The page asking decides what may be fetched for it (fetchGuard.ts).
-    void validateUrl(data as string, false, sender.url ?? sender.tab?.url)
+    // From the extension's own page this is the popup's Check a link (#169):
+    // the reader asked for this one file, exactly as with right-click Verify, so
+    // it is checked as asked (large files in full, redirects followed). A web
+    // page's content script never passes fromOwnPage.
+    void validateUrl(data as string, fromOwnPage, sender.url ?? sender.tab?.url)
       .then((result) => {
         if (shouldEmit) {
           // media_type is not known on this path (the content script sends only a URL)
@@ -281,6 +296,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 })
 
+/** Production key, plus the fixture keys in a dev or E2E build only (the constant folds away in a store build). */
+function activeRevocationKeys (): Record<string, JsonWebKey> {
+  return revocationKeys(devRevocationKeys())
+}
+
+const revocationStore: ListStore = {
+  get: async () => (await chrome.storage.local.get(REVOCATION_LIST_KEY))[REVOCATION_LIST_KEY] as StoredRevocationList | undefined,
+  set: async (value) => { await chrome.storage.local.set({ [REVOCATION_LIST_KEY]: value }) }
+}
+
+/** Download the signed revocation list; a failed or unverifiable download keeps the last good one (#209). */
+async function refreshRevocationListNow (): Promise<void> {
+  let url = REVOCATION_LIST_URL
+  if (isDevFixtureBuild()) {
+    // Dev and E2E builds only: folds to false in a store build.
+    const override = (await chrome.storage.local.get(REVOCATION_LIST_URL_OVERRIDE_KEY))[REVOCATION_LIST_URL_OVERRIDE_KEY]
+    if (typeof override === 'string' && override !== '') url = override
+  }
+  await refreshRevocationList({ url, keys: activeRevocationKeys(), store: revocationStore })
+}
+
+/**
+ * Judge the signer chain against the kept revocation list, and, if the person
+ * switched it on, ask for a live OCSP answer. Adds validation codes; never
+ * removes one and never fails the check (#209).
+ */
+async function applyRevocationChecks (result: C2paResult): Promise<void> {
+  const chain = (result.certChain ?? []).map((c) => c.der).filter((d): d is string => typeof d === 'string' && d !== '')
+  if (chain.length === 0 || result.manifestStore == null) return
+  try {
+    const list = await loadRevocationList(revocationStore, activeRevocationKeys())
+    const live = (await chrome.storage.local.get(LIVE_OCSP_KEY))[LIVE_OCSP_KEY] ?? LIVE_OCSP_DEFAULT
+    const added = await revocationCodesFor({
+      chain, list, live: live === true, ocspUrl: LIVE_OCSP_URL, isAnchor: (d) => isTrustAnchorDer(d), issuerOf: trustAnchorIssuerOf
+    })
+    result.manifestStore.validationStatus = appendCodes(result.manifestStore.validationStatus ?? [], added)
+  } catch { /* revocation is extra evidence: its failure changes nothing */ }
+}
+
 async function validateUrl (url: string, recover = false, pageUrl?: string): Promise<C2paResult | C2paError> {
   const c2paResult = await c2paValidateWithRetry(url, recover, pageUrl);
 
@@ -301,6 +355,8 @@ async function validateUrl (url: string, recover = false, pageUrl?: string): Pro
     c2paResult.tsaTrustList = await checkTSATrustListInclusion(tstToken.certChain ?? []);
   } else {
   }
+
+  await applyRevocationChecks(c2paResult)
 
   // Durable Content Credentials — the "3 pillars" verdict (offline detection).
   //   P1 signed & timestamped : a COSE cert chain + an RFC 3161 timestamp token
@@ -349,15 +405,16 @@ async function openOrSwitchToTab (imageUrl: string): Promise<chrome.tabs.Tab> {
 // (Restored after f0e5a60 deleted offscreen.html/.ts as "dead code", which
 // silently disabled all manifest validation.)
 async function ensureOffscreen (): Promise<void> {
-  // chrome.offscreen is Chrome-only; Firefox runs the engine in its background.
+  // chrome.offscreen is Chrome-only; Firefox and Safari run the engine in their
+  // background page.
   //
-  // IS_FIREFOX is inlined by rollup's replace plugin (see makePlugins in
-  // rollup.config.js), so on the Gecko build terser folds this to `return` and
-  // drops the whole body. That matters beyond dead weight: AMO's validator
+  // ENGINE_IN_BACKGROUND is inlined by rollup's replace plugin (see makePlugins
+  // in rollup.config.js), so on the Gecko and Safari builds terser folds this to
+  // `return` and drops the whole body. That matters beyond dead weight: AMO's validator
   // reports every textual `chrome.offscreen` reference as UNSUPPORTED_API even
   // when it is guarded at runtime, so the identifier has to be absent from the
   // shipped bundle, not merely unreachable.
-  if (IS_FIREFOX) return
+  if (ENGINE_IN_BACKGROUND) return
   if (typeof chrome === 'undefined' || chrome.offscreen === undefined) return
   try {
     if (await chrome.offscreen.hasDocument()) return
@@ -399,7 +456,7 @@ async function c2paValidateWithRetry (url: string, recover = false, pageUrl?: st
     if (!notReady) return result as C2paResult | C2paError
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
-  const message = (last as C2paError)?.message ?? 'C2PA engine did not become ready'
+  const message = (last as C2paError)?.message ?? t('error.engineNotReady')
   const err = new Error(message) as C2paError
   err.url = url
   return err
@@ -410,7 +467,15 @@ function setupTrustListRefreshAlarm (): void {
   void chrome.alarms.create('trustListRefreshAlarm', { delayInMinutes: 1, periodInMinutes: TRUSTLIST_UPDATE_INTERVAL })
 }
 
+function setupRevocationListAlarm (): void {
+  void chrome.alarms.create(REVOCATION_LIST_ALARM, { delayInMinutes: 1, periodInMinutes: REVOCATION_LIST_INTERVAL })
+  void refreshRevocationListNow().catch(() => {})
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === REVOCATION_LIST_ALARM) {
+    void refreshRevocationListNow().catch(() => {})
+  }
   if (alarm.name === 'trustListRefreshAlarm') {
     refreshTrustLists()
       .then(() => {})
@@ -420,11 +485,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   setupTrustListRefreshAlarm()
+  setupRevocationListAlarm()
   void ensureOffscreen()
 })
 
 chrome.runtime.onStartup.addListener(() => {
   setupTrustListRefreshAlarm()
+  setupRevocationListAlarm()
   void ensureOffscreen()
 })
 
@@ -432,14 +499,7 @@ chrome.runtime.onStartup.addListener(() => {
 // up (onStartup does not fire on SW wake), so validation is ready on first use.
 void ensureOffscreen()
 
-// MV3 context menus do NOT survive a service-worker restart, and the SW is
-// torn down and respawned constantly. Creating the menu only in onInstalled
-// (above) means it silently disappears the first time the SW cycles — the user
-// sees no "Verify with Verifieddit" right-click option. Recreate it on every
-// SW startup; removeAll first avoids the duplicate-id error.
-try {
-  chrome.contextMenus.removeAll(() => { createContextMenu() })
-} catch {
-  createContextMenu()
-}
-
+// MV3 context menus do NOT survive a background restart, and the background is
+// torn down and respawned constantly, so the item is recreated on every start
+// (see installVerifyMenu). A no-op where the platform has no context menus.
+installVerifyMenu(verifyMenu, () => t('menu.verify'), onVerifyMenuClicked)

@@ -120,6 +120,14 @@ try {
   fail('Packaging gate failed — refusing to sign.')
 }
 
+// web-ext signs and uploads dist/firefox itself, so the release check runs on
+// exactly that folder here, not only inside the packaging gate (#225).
+try {
+  execSync(`node scripts/check-release-bundle.mjs "${distDir}"`, { cwd: repoRoot, stdio: 'inherit' })
+} catch {
+  fail('Release check failed: refusing to upload a package without the telemetry relay URL.')
+}
+
 if (!fs.existsSync(sourceZip)) {
   fail(`Source archive missing: ${sourceZip}`)
 }

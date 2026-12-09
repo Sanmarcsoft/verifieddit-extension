@@ -13,64 +13,86 @@
 </head>
 
 <body>
+    <!--
+      Check a link (#169). Phones have no right-click, so on Firefox for
+      Android and Safari on iPhone this is the way to ask about one file.
+      It comes first, above the banners and tabs: on iPhone the popup is a
+      sheet over the lower half of the screen, and the keyboard covers that.
+      novalidate: a type="url" field would otherwise refuse a link pasted
+      with words around it; pasteCheck.ts picks the link out instead.
+      The result sits outside the form, because its row is a <button>
+      that would otherwise submit it.
+    -->
+    <section class="paste-section" id="pasteSection">
+        <form id="pasteForm" class="paste-form" novalidate>
+            <label for="pasteInput" class="paste-label" data-i18n="popup.paste.label">Check a link</label>
+            <div class="paste-row">
+                <input id="pasteInput" class="paste-input" type="url" inputmode="url" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="Paste a link to an image, video or audio file" data-i18n-attr-placeholder="popup.paste.placeholder">
+                <button id="pasteButton" class="paste-button" type="submit" data-i18n="popup.paste.button">Check</button>
+            </div>
+            <p class="paste-hint" data-i18n="popup.paste.hint">Verifieddit fetches that one file to check it, and sends nothing else.</p>
+        </form>
+        <div id="pasteStatus" class="paste-status" role="status" aria-live="polite"></div>
+        <div id="pasteResult" class="paste-result" role="region" aria-label="Result for the link" data-i18n-attr-aria-label="popup.paste.resultHeading"></div>
+    </section>
     <div id="initErrorBanner" class="init-error-banner" hidden></div>
     <div id="analyticsConsentBanner" class="consent-banner" hidden>
         <div class="consent-banner-text">
-            Share anonymous usage statistics to help improve Verifieddit? No URLs or page content are ever sent.
-            <a href="#" id="consentBannerOptionsLink" class="consent-banner-link">Options</a>
+            <span data-i18n="popup.consent.text">Share anonymous usage statistics to help improve Verifieddit? No URLs or page content are ever sent.</span>
+            <a href="#" id="consentBannerOptionsLink" class="consent-banner-link" data-i18n="popup.consent.options">Options</a>
         </div>
         <div class="consent-banner-actions">
-            <button type="button" id="consentBtnYes" class="consent-btn consent-btn-primary">Yes</button>
-            <button type="button" id="consentBtnNo" class="consent-btn consent-btn-secondary">No thanks</button>
+            <button type="button" id="consentBtnYes" class="consent-btn consent-btn-primary" data-i18n="popup.consent.yes">Yes</button>
+            <button type="button" id="consentBtnNo" class="consent-btn consent-btn-secondary" data-i18n="popup.consent.no">No thanks</button>
         </div>
     </div>
     <div class="tab-bar" role="tablist">
-        <button class="tab active" data-tab="validation">Validation</button>
-        <button class="tab" data-tab="trustlists">Trust Lists</button>
-        <button class="tab" data-tab="about">About</button>
-        <button class="tab" data-tab="options">Options</button>
+        <button class="tab active" data-tab="validation" data-i18n="popup.tab.validation">Validation</button>
+        <button class="tab" data-tab="trustlists" data-i18n="popup.tab.trustlists">Trust Lists</button>
+        <button class="tab" data-tab="about" data-i18n="popup.tab.about">About</button>
+        <button class="tab" data-tab="options" data-i18n="popup.tab.options">Options</button>
     </div>
     <div>
         <div id="validation" class="tab-content active-content">
             <h1>Verifieddit</h1>
             <div id="c2pa-info">
                 <div id="validationEntries"></div>
-                <div id="validationEmpty" class="validation-empty">
+                <div id="validationEmpty" class="validation-empty" data-i18n="popup.scanning">
                     Scanning this page for images, video and audio…
                 </div>
             </div>
             <details id="badgeLegend" class="badge-legend">
-                <summary>What do the badges mean?</summary>
+                <summary data-i18n="popup.legend.summary">What do the badges mean?</summary>
                 <div id="badgeLegendList"></div>
             </details>
         </div>
 
         <div id="trustlists" class="tab-content">
-            <h1>Trust Lists</h1>
-            <p class="detail-dim">
+            <h1 data-i18n="popup.trustlists.heading">Trust Lists</h1>
+            <p class="detail-dim" data-i18n="popup.trustlists.intro">
                 Every trust list currently loaded by the extension. Certificates whose SHA-256 thumbprint
                 appears in one of these entries render as trusted on signed media; everything else shows
                 a warning.
             </p>
             <div id="trustlists-content">
-                <p class="detail-dim">Loading trust lists…</p>
+                <p class="detail-dim" data-i18n="popup.trustlists.loading">Loading trust lists…</p>
             </div>
 
             <hr style="margin-top:14px;border:none;border-top:1px solid #e4e7eb">
 
-            <h2 style="font-size:14px;margin:10px 0 6px;color:#222">Add a trust list</h2>
-            <p class="detail-dim" style="font-size:12px">
+            <h2 style="font-size:14px;margin:10px 0 6px;color:#222" data-i18n="popup.trustlists.addHeading">Add a trust list</h2>
+            <p class="detail-dim" style="font-size:12px" data-i18n="popup.trustlists.addIntro">
                 Import a JSON trust list or a PEM/CRT certificate chain, or fetch one from a URL.
                 Imported lists are stored locally and can be removed from the list above at any time.
             </p>
 
-            <label style="display:block;font-size:12px;font-weight:600;margin-top:8px;color:#333">From a file</label>
+            <label style="display:block;font-size:12px;font-weight:600;margin-top:8px;color:#333" data-i18n="popup.trustlists.fromFile">From a file</label>
             <input type="file" id="tl-file-input-trustlists" accept=".json,.pem,.crt" style="display:block;margin-top:4px">
 
-            <label style="display:block;font-size:12px;font-weight:600;margin-top:10px;color:#333">From a URL</label>
+            <label style="display:block;font-size:12px;font-weight:600;margin-top:10px;color:#333" data-i18n="popup.trustlists.fromUrl">From a URL</label>
             <div style="display:flex;gap:6px;margin-top:4px">
-                <input type="url" id="tl-url-input" placeholder="https://…/trust-list.json" style="flex:1;padding:4px 6px;font-size:12px;border:1px solid #ccc;border-radius:4px">
-                <button id="tl-url-fetch" type="button" style="padding:4px 10px;font-size:12px;border:1px solid #1f4d7a;background:#1f4d7a;color:#fff;border-radius:4px;cursor:pointer">Fetch</button>
+                <input type="url" id="tl-url-input" placeholder="https://…/trust-list.json" data-i18n-attr-placeholder="popup.trustlists.urlPlaceholder" style="flex:1;padding:4px 6px;font-size:12px;border:1px solid #ccc;border-radius:4px">
+                <button id="tl-url-fetch" type="button" style="padding:4px 10px;font-size:12px;border:1px solid #1f4d7a;background:#1f4d7a;color:#fff;border-radius:4px;cursor:pointer" data-i18n="popup.trustlists.fetch">Fetch</button>
             </div>
             <div id="tl-import-status" class="detail-dim" style="font-size:12px;margin-top:6px;min-height:16px"></div>
         </div>
@@ -81,41 +103,45 @@
                     <a id="release-tag-link" href="#" target="_blank" rel="noopener">
                         <span id="release-tag" class="release-tag">v1.0.0</span>
                     </a>
-                    <span id="release-stage" class="release-stage">pre-release</span>
+                    <span id="release-stage" class="release-stage" data-i18n="popup.about.preRelease">pre-release</span>
                 </div>
                 <div class="release-date"><span id="release-date">—</span></div>
             </div>
 
             <h1>Verifieddit</h1>
-            <p>Verify content authenticity using <a href="https://c2pa.org/" target="_blank">C2PA
+            <p data-i18n-html="popup.about.intro.html">Verify content authenticity using <a href="https://c2pa.org/" target="_blank">C2PA
                     Content Credentials</a>. Detect AI-generated and edited media directly in your browser.</p>
 
-            <p>Visit <a href="https://www.verifieddit.com" target="_blank">www.verifieddit.com</a>
+            <p data-i18n-html="popup.about.visit.html">Visit <a href="https://www.verifieddit.com" target="_blank">www.verifieddit.com</a>
                 for more information.</p>
 
             <hr>
-            <h2 class="whats-new-heading">What's new</h2>
+            <h2 class="whats-new-heading" data-i18n="popup.about.whatsNew">What's new</h2>
             <div id="whats-new" class="whats-new"></div>
 
             <hr>
             <details class="build-info-details">
-                <summary>Build metadata</summary>
+                <summary data-i18n="popup.about.buildMetadata">Build metadata</summary>
                 <dl id="build-info" class="build-info">
-                    <dt>Version</dt>
+                    <dt data-i18n="popup.about.version">Version</dt>
                     <dd><span id="version">1.0.0</span> <span id="version-name" class="version-name"></span></dd>
-                    <dt>Tag</dt>
-                    <dd><a id="tag-link" href="#" target="_blank"><span id="tag-describe">unknown</span></a></dd>
-                    <dt>Commit</dt>
-                    <dd><a id="commit-link" href="#" target="_blank"><span id="commit-short">unknown</span></a>
+                    <dt data-i18n="popup.about.tag">Tag</dt>
+                    <dd><a id="tag-link" href="#" target="_blank"><span id="tag-describe" data-i18n="popup.about.unknown">unknown</span></a></dd>
+                    <dt data-i18n="popup.about.commit">Commit</dt>
+                    <dd><a id="commit-link" href="#" target="_blank"><span id="commit-short" data-i18n="popup.about.unknown">unknown</span></a>
                         <span id="commit-branch" class="build-info-dim"></span></dd>
-                    <dt>Built</dt>
+                    <dt data-i18n="popup.about.built">Built</dt>
                     <dd><span id="build-date">—</span> <span id="build-host" class="build-info-dim"></span></dd>
                 </dl>
             </details>
         </div>
 
         <div id="options" class="tab-content">
-            <h1>Options</h1>
+            <h1 data-i18n="popup.options.heading">Options</h1>
+            <label class="language-row"><span data-i18n="options.language.label">Language</span>
+                <select id="languageSwitcher" data-testid="language-switcher"></select>
+            </label>
+            <br>
 
             <!--
               Settings first. These two toggles are the only controls that
@@ -125,10 +151,10 @@
               power-user path, and neither should push the actual settings
               below the fold.
             -->
-            <toggle-switch label="Automatically scan all media elements" id="toggleAutoScan"></toggle-switch>
+            <toggle-switch label="Automatically scan all media elements" data-i18n-attr-label="options.autoScan.label" id="toggleAutoScan"></toggle-switch>
             <br>
-            <toggle-switch label="Check durable credentials online" id="toggleManifestStoreProbe"></toggle-switch>
-            <p class="option-note">
+            <toggle-switch label="Check durable credentials online" data-i18n-attr-label="options.durable.label" id="toggleManifestStoreProbe"></toggle-switch>
+            <p class="option-note" data-i18n-html="options.durable.note.html">
                 Off by default. When on, Verifieddit sends a perceptual fingerprint
                 of images that declare a durable credential to
                 <code>manifests.sanmarcsoft.com</code> to confirm the credential is
@@ -138,15 +164,25 @@
                 <code>api.verifieddit.com</code>, which asks the public registry that
                 owns it. When you right-click an image with no credentials and choose
                 Verify, the same fingerprint is sent to look for a label that was
-                removed. That never happens on its own. A video is checked the same way,
+                removed. Checking its link in the popup does the same. That never happens on its own. A video is checked the same way,
                 from the fingerprint of one frame taken in your browser: never the video,
                 never the frame. With this off, such assets
                 still verify: their durable binding reads as declared rather than
                 confirmed.
             </p>
             <br>
-            <toggle-switch label="Icon-only badges, no colour needed" id="toggleIconOnly"></toggle-switch>
-            <p class="option-note">
+            <toggle-switch label="Check signer revocation live (Verifieddit)" data-i18n-attr-label="options.liveOcsp.label" id="toggleLiveOcsp"></toggle-switch>
+            <p class="option-note" data-i18n-html="options.liveOcsp.note.html">
+                Off by default. Verifieddit already checks signers against a revocation
+                list it downloads on its own; that request carries nothing about what you
+                look at. When this is on, the signing certificates of a file you check are
+                also sent to <code>api.verifieddit.com</code> for a live answer. Only the
+                certificates, never the file, its hash or the page address. With this off,
+                no such request is made.
+            </p>
+            <br>
+            <toggle-switch label="Icon-only badges, no colour needed" data-i18n-attr-label="options.iconOnly.label" id="toggleIconOnly"></toggle-switch>
+            <p class="option-note" data-i18n="options.iconOnly.note">
                 Off by default. For anyone who cannot tell the badge colours apart:
                 every badge becomes black on white and says its verdict with a shape.
                 A check means verified, a four-point spark means made with AI, a
@@ -154,8 +190,8 @@
                 signing. Nothing is sent anywhere.
             </p>
             <br>
-            <toggle-switch label="Share anonymous usage statistics" id="toggleAnalyticsConsent"></toggle-switch>
-            <p class="option-note">
+            <toggle-switch label="Share anonymous usage statistics" data-i18n-attr-label="options.analytics.label" id="toggleAnalyticsConsent"></toggle-switch>
+            <p class="option-note" data-i18n="options.analytics.note">
                 Usage statistics are optional and off by default. Each event is signed by a key created on this device and sent to a relay operated by SanMarcSoft, stored in SanMarcSoft's self-hosted Umami in the EU. Events carry only the event name, its typed parameters, the extension version and the browser family (Chrome or Firefox). Nothing is sent to Google. IP addresses are not stored. Turning this off sends an erasure request and deletes the key.
             </p>
 
@@ -168,26 +204,26 @@
               policy, section 2.5, published before this shipped.
             -->
             <div class="sign-cta-card">
-                <p class="sign-cta-title">Signing your own content?</p>
-                <p class="sign-cta-body">
+                <p class="sign-cta-title" data-i18n="popup.cta.title">Signing your own content?</p>
+                <p class="sign-cta-body" data-i18n="popup.cta.body">
                     This extension verifies Content Credentials that other people created.
                     Trusteddit issues the certificates and signs your own media, so it
                     carries credentials this extension can verify.
                 </p>
-                <a id="trusteddit-link" class="sign-cta-action" href="#" target="_blank" rel="noopener noreferrer">
+                <a id="trusteddit-link" class="sign-cta-action" href="#" target="_blank" rel="noopener noreferrer" data-i18n="popup.cta.action">
                     Sign your own content with Trusteddit
                 </a>
             </div>
             <hr>
             <div id="trust-list-option">
-                <p>Import a trust anchor or trust list <span class="info-tooltip">i<span class="tooltip-text">Either a
+                <p><span data-i18n="popup.import.trustAnchor">Import a trust anchor or trust list</span> <span class="info-tooltip">i<span class="tooltip-text" data-i18n-html="popup.import.trustAnchorTip.html">Either a
                             file with one more more PEM-encoded certificates, or a JSON-encoded trust list (for format
                             details, see
                             the <a
                                 href="https://github.com/christianpaquin/c2pa-explorations/blob/main/trust-lists/trust-lists.md#list-of-x509-certificates"
                                 target="_blank">specification</a>)</span></span></p>
                 <input type="file" id="trust-file-input" accept=".json,.pem,.crt">
-                <p>Import a TSA trust anchor.<span class="info-tooltip">i<span class="tooltip-text">A
+                <p><span data-i18n="popup.import.tsa">Import a TSA trust anchor.</span><span class="info-tooltip">i<span class="tooltip-text" data-i18n="popup.import.tsaTip">A
                             A file with one or more Trusted Timestamp Authority PEM-encoded certificates</span></span>
                 </p>
                 <input type="file" id="tsa-file-input" accept=".pem,.crt">

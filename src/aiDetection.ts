@@ -49,7 +49,7 @@ const NONE: AiDetectionResult = { generation: 'none', digitalSourceType: null }
  * code. Case-insensitive because the codes are camelCase by convention, not by
  * enforcement.
  */
-function classify (raw: unknown): AiGeneration {
+export function classifySourceType (raw: unknown): AiGeneration {
   if (typeof raw !== 'string' || raw === '') return 'none'
   const code = raw.split('/').pop()?.toLowerCase() ?? ''
   if (code === 'trainedalgorithmicmedia') return 'full'
@@ -85,6 +85,23 @@ function collect (value: unknown, found: string[], depth = 0): void {
  *   make the asset that consumed it AI-generated, and saying otherwise would
  *   label a human edit of an AI image identically to the image itself.
  */
+/**
+ * Every digitalSourceType the active manifest's actions assertions declare,
+ * AI or not, each once and sorted (#192 origin chip). Sorted because the order
+ * of the actions array carries no meaning in C2PA.
+ */
+export function declaredSourceTypes (activeManifest: unknown): string[] {
+  const assertions = (activeManifest as { assertions?: unknown } | null | undefined)?.assertions
+  if (!Array.isArray(assertions)) return []
+  const declared: string[] = []
+  for (const assertion of assertions) {
+    const label = (assertion as { label?: unknown } | null)?.label
+    if (typeof label !== 'string' || !label.startsWith('c2pa.actions')) continue
+    collect((assertion as { data?: unknown })?.data, declared)
+  }
+  return [...new Set(declared.filter((d) => d !== ''))].sort()
+}
+
 export function detectAiGeneration (activeManifest: unknown): AiDetectionResult {
   const assertions = (activeManifest as { assertions?: unknown })?.assertions
   if (!Array.isArray(assertions)) return NONE
@@ -102,7 +119,7 @@ export function detectAiGeneration (activeManifest: unknown): AiDetectionResult 
   let best: AiGeneration = 'none'
   let bestType: string | null = null
   for (const raw of declared) {
-    const verdict = classify(raw)
+    const verdict = classifySourceType(raw)
     if (verdict === 'full') return { generation: 'full', digitalSourceType: raw }
     if (verdict === 'partial' && best === 'none') { best = 'partial'; bestType = raw }
   }

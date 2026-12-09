@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   build:
@@ -36,6 +37,14 @@ jobs:
 
     - name: Build the project
       run: bun run build
+
+    # #225: 1.4.1 to 1.7.1 shipped without the telemetry relay URL, so opted-in
+    # analytics sent nothing and every check stayed green. This fails the job
+    # when the production Chrome or Firefox bundle lacks a value the build is
+    # meant to inline (scripts/check-release-bundle.mjs, the same check the
+    # packaging and AMO submit scripts run).
+    - name: Release check on the production Chrome and Firefox bundles
+      run: node scripts/check-release-bundle.mjs dist/chrome dist/firefox
 
     - name: Upload Chrome dist folder's zip as an artifact
       uses: actions/upload-artifact@v7

@@ -3,7 +3,7 @@
 
 <head>
     <meta charset='utf-8'>
-    <title>Verifieddit Options</title>
+    <title data-i18n="options.title">Verifieddit Options</title>
     <meta name='viewport' content='width=device-width, initial-scale=1'>
     <script type="module" src="./toggle.js"></script>
     <link rel='stylesheet' type='text/css' media='screen' href='popup.css'>
@@ -23,14 +23,20 @@
 -->
 
 <body class="options-standalone">
-    <h1>Verifieddit Options</h1>
+    <h1 data-i18n="options.title">Verifieddit Options</h1>
 
-    <toggle-switch label="Automatically scan all media elements" id="toggleAutoScan"></toggle-switch>
+    <label class="language-row"><span data-i18n="options.language.label">Language</span>
+        <select id="languageSwitcher" data-testid="language-switcher"></select>
+    </label>
 
     <br>
 
-    <toggle-switch label="Check durable credentials online" id="toggleManifestStoreProbe"></toggle-switch>
-    <p class="option-note">
+    <toggle-switch label="Automatically scan all media elements" data-i18n-attr-label="options.autoScan.label" id="toggleAutoScan"></toggle-switch>
+
+    <br>
+
+    <toggle-switch label="Check durable credentials online" data-i18n-attr-label="options.durable.label" id="toggleManifestStoreProbe"></toggle-switch>
+    <p class="option-note" data-i18n-html="options.durable.note.html">
         Off by default. When on, Verifieddit sends a perceptual fingerprint
         of images that declare a durable credential to
         <code>manifests.sanmarcsoft.com</code> to confirm the credential is
@@ -48,9 +54,20 @@
     </p>
 
     <br>
+    <toggle-switch label="Check signer revocation live (Verifieddit)" data-i18n-attr-label="options.liveOcsp.label" id="toggleLiveOcsp"></toggle-switch>
+    <p class="option-note" data-i18n-html="options.liveOcsp.note.html">
+        Off by default. Verifieddit already checks signers against a revocation
+        list it downloads on its own; that request carries nothing about what you
+        look at. When this is on, the signing certificates of a file you check are
+        also sent to <code>api.verifieddit.com</code> for a live answer. Only the
+        certificates, never the file, its hash or the page address. With this off,
+        no such request is made.
+    </p>
 
-    <toggle-switch label="Icon-only badges, no colour needed" id="toggleIconOnly"></toggle-switch>
-    <p class="option-note">
+    <br>
+
+    <toggle-switch label="Icon-only badges, no colour needed" data-i18n-attr-label="options.iconOnly.label" id="toggleIconOnly"></toggle-switch>
+    <p class="option-note" data-i18n="options.iconOnly.note">
         Off by default. For anyone who cannot tell the badge colours apart:
         every badge becomes black on white and says its verdict with a shape.
         A check means verified, a four-point spark means made with AI, a
@@ -60,14 +77,14 @@
 
     <br>
 
-    <toggle-switch label="Share anonymous usage statistics" id="toggleAnalyticsConsent"></toggle-switch>
-    <p class="option-note">
+    <toggle-switch label="Share anonymous usage statistics" data-i18n-attr-label="options.analytics.label" id="toggleAnalyticsConsent"></toggle-switch>
+    <p class="option-note" data-i18n="options.analytics.note">
         Usage statistics are optional and off by default. Each event is signed by a key created on this device and sent to a relay operated by SanMarcSoft, stored in SanMarcSoft's self-hosted Umami in the EU. Events carry only the event name, its typed parameters, the extension version and the browser family (Chrome or Firefox). Nothing is sent to Google. IP addresses are not stored. Turning this off sends an erasure request and deletes the key.
     </p>
 
     <hr>
 
-    <p class="option-note">
+    <p class="option-note" data-i18n="options.popupPointer">
         Trust-list import, the trust-list listing, validation detail and the
         release notes are in the toolbar popup. Click the Verifieddit icon in
         the toolbar.

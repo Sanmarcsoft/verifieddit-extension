@@ -226,3 +226,22 @@ export const MIME = {
  * something to leave on disk for a convenience feature.
  */
 export const DIAGRAM_HANDOFF_KEY = 'diagramHandoff'
+
+/**
+ * Signer revocation (#209). The list is downloaded whole every few hours, so the
+ * request names nothing the person looked at. chrome.storage.local keys.
+ */
+export const REVOCATION_LIST_URL = 'https://revocation.verifieddit.com/v1/list.json'
+export const REVOCATION_LIST_KEY = 'revocationList'
+export const REVOCATION_LIST_ALARM = 'revocationListRefreshAlarm'
+export const REVOCATION_LIST_INTERVAL = 360 /* 6 hours, in minutes */
+/** Dev and E2E builds only: where to fetch the list instead (see TRUST_DEV_FIXTURES). */
+export const REVOCATION_LIST_URL_OVERRIDE_KEY = 'revocationListUrlOverride'
+
+/**
+ * Live OCSP through Verifieddit's API: off until the person turns it on. It sends
+ * the signing certificates (never the file) to api.verifieddit.com.
+ */
+export const LIVE_OCSP_KEY = 'liveOcsp'
+export const LIVE_OCSP_DEFAULT = true // on since verifieddit-www#612 (M, 2026-11-12): same verdict as the site and the hub
+export const LIVE_OCSP_URL = 'https://api.verifieddit.com/v1/ocsp'

@@ -19,6 +19,7 @@ import './provenanceDiagram.js'
 import { DIAGRAM_HANDOFF_KEY } from './constants'
 import { readHandoff } from './diagramHandoff'
 import type { ProvenanceGraph } from './provenanceTypes'
+import { t, localizeDocument, onLocaleChange } from './i18n'
 
 async function main (): Promise<void> {
   const host = document.getElementById('diagram')
@@ -34,14 +35,28 @@ async function main (): Promise<void> {
   if (graph == null || graph.nodes.length === 0) {
     // Reachable by reopening this tab in a later session, since the handoff is
     // deliberately session-scoped. Say so rather than showing an empty canvas.
-    host.innerHTML = '<p class="empty">No provenance chain to show. Open one from the Verifieddit toolbar popup.</p>'
+    const say = (): void => {
+      const p = document.createElement('p')
+      p.className = 'empty'
+      p.textContent = t('diagram.page.empty')
+      host.replaceChildren(p)
+    }
+    say()
+    onLocaleChange(say)
     return
   }
 
   const diagram = document.createElement('c2pa-provenance-graph') as HTMLElement & { graph?: ProvenanceGraph }
   diagram.graph = graph
   host.appendChild(diagram)
-  document.title = `Provenance chain: ${graph.nodes[0]?.label ?? 'asset'}`
+  const name = graph.nodes[0]?.label
+  const title = (): void => {
+    document.title = name != null ? t('diagram.page.title', { name }) : t('diagram.page.titleNoName')
+  }
+  title()
+  onLocaleChange(title)
 }
 
+localizeDocument(document)
+onLocaleChange(() => { localizeDocument(document) })
 void main()

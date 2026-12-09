@@ -174,14 +174,15 @@ with `getAnalyticsConsent() === 'granted'` and `isAnalyticsConfigured()`.
 
 ### Note on building from source
 
-The telemetry relay endpoint URL (`TELEMETRY_RELAY_URL`) is a build-time
-constant inlined by rollup via `@rollup/plugin-replace`. When building from the
-source archive without this environment variable set, `isAnalyticsConfigured()`
-evaluates to `false` and the client is an inert no-op: it never initiates
-network requests and never logs. The companion relay service source is located in
-`relay/` (see `relay/README.md`). This is by design, and the absence of a
-production relay URL in the source archive is intentional and not a
-missing-source finding.
+The telemetry relay endpoint URL is a build-time constant inlined by rollup
+via `@rollup/plugin-replace`. Since 1.7.2 the production build carries the
+public relay URL `https://telemetry.verifieddit.com` by default
+(`scripts/build-env.mjs`), so `bun run build` from the source archive
+reproduces the uploaded package, relay URL included, with no environment
+variable set. The URL contains no credentials. Sending is still gated on the
+user's explicit opt-in described above; with consent unset or denied the
+client never initiates a network request. The companion relay service source is
+located in `relay/` (see `relay/README.md`).
 
 Other network traffic, none of it user data:
 

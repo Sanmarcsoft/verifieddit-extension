@@ -1,8 +1,14 @@
 /*
  * The record of a credential recovered for a stripped image (#184), and the
- * words shown for it. Free of imports and side effects on purpose: the content
- * script uses this, and must not pull the fingerprint or network code with it.
+ * words shown for it. Free of side effects on purpose: the content script uses
+ * this, and must not pull the fingerprint or network code with it. Its one
+ * import is the i18n module, which reads one storage key and nothing more.
+ *
+ * Each sentence is a whole key with placeholders, so a translator is never
+ * forced into English word order; the pieces are joined with single spaces.
  */
+import { t, tPlural } from './i18n'
+
 export interface RecoveredCredential {
   registry: string
   manifestId: string
@@ -33,18 +39,22 @@ export interface OtherMatch {
 }
 
 export function recoveredNote (r: RecoveredCredential): string {
-  const who = r.signerCn ?? 'an unnamed signer'
-  const when = r.signedAt != null ? ` on ${r.signedAt.slice(0, 10)}` : ''
+  const date = r.signedAt != null ? r.signedAt.slice(0, 10) : null
   // A result recovered by an older build, or relayed from one, has no list.
   const others = r.otherMatches?.length ?? 0
-  return `This ${r.medium ?? 'image'}'s Content Credentials were removed, but a registered credential matches it. ` +
-    (r.medium === 'video' ? 'The match was made on one frame from the middle of the video, compared in your browser. ' : '') +
-    `The original was signed by ${who}${when} (${r.similarityScore}% match, ${r.registry}). ` +
-    (r.aiGenerated === true ? 'Its label says it was made with AI. ' : '') +
-    (others > 0
-      ? `${others} other registered record${others === 1 ? ' also matches' : 's also match'} this picture, so this may not be the exact credential that was removed. `
-      : '') +
-    'This is a lead, not proof: this copy may have been changed since it was signed.'
+  const vars = { signer: r.signerCn ?? '', date: date ?? '', score: r.similarityScore, registry: r.registry }
+  const signedBy = r.signerCn != null
+    ? (date != null ? t('recovered.note.signedBy.dated', vars) : t('recovered.note.signedBy', vars))
+    : (date != null ? t('recovered.note.signedByUnnamed.dated', vars) : t('recovered.note.signedByUnnamed', vars))
+  const parts = [
+    r.medium === 'video' ? t('recovered.note.removed.video') : t('recovered.note.removed.image'),
+    r.medium === 'video' ? t('recovered.note.videoFrame') : null,
+    signedBy,
+    r.aiGenerated === true ? t('recovered.note.ai') : null,
+    others > 0 ? tPlural('recovered.note.others', others) : null,
+    t('recovered.leadNotProof')
+  ]
+  return parts.filter((p): p is string => p != null).join(' ')
 }
 
 /**
@@ -65,27 +75,30 @@ export function screenReaderSummary (r: {
   /** What was done with the contents of a file verified in pieces (#197), already worded. */
   contents?: string | null
 }): string {
-  const signer = r.signer ?? 'unknown'
-  const errors = r.hasErrors ? ' Validation errors present.' : ''
+  const signer = r.signer ?? t('recovered.sr.unknownSigner')
+  const errors = r.hasErrors ? t('recovered.sr.errors') : null
+  const vars = { signer, trustList: r.trustList ?? '', reason: r.expiredReason ?? '', mediaType: r.mediaType }
   if (r.recovered != null) {
-    const medium = r.recovered.medium ?? 'image'
+    const video = r.recovered.medium === 'video'
+    const lead = t(video ? 'recovered.sr.recovered.video' : 'recovered.sr.recovered.image', { registry: r.recovered.registry, score: r.recovered.similarityScore })
     const standing = r.trusted
       ? r.expiredReason != null
-        ? `a signer in trust list ${r.trustList ?? ''}, but the ${r.expiredReason}`
-        : `a signer in trust list ${r.trustList ?? ''}`
-      : 'a signer unknown to your trust list'
-    return `This ${medium} carries no Content Credentials. A credential for a matching ${medium} was recovered from ${r.recovered.registry}, ` +
-      `${r.recovered.similarityScore} percent match. The original was signed by ${signer}, ${standing}. ` +
-      `This is a lead, not proof: this copy may have been changed since it was signed.${errors}`
+        ? t('recovered.sr.original.trustedExpired', vars)
+        : t('recovered.sr.original.trusted', vars)
+      : t('recovered.sr.original.unknown', vars)
+    return [lead, standing, t('recovered.leadNotProof') + (errors != null ? ' ' + errors : '')].join(' ')
   }
-  return `${r.mediaType} signed by ${signer}. ` +
-    (r.trusted
-      ? r.expiredReason != null
-        ? `Signer in trust list ${r.trustList ?? ''}, but the ${r.expiredReason}. The file itself is intact.`
-        : `Trusted: ${r.trustList ?? ''}.`
-      : 'Signer unknown to your trust list.') +
-    errors +
-    (r.contents != null && r.contents !== '' ? ` ${r.contents}` : '')
+  const standing = r.trusted
+    ? r.expiredReason != null
+      ? t('recovered.sr.trustedExpired', vars)
+      : t('recovered.sr.trusted', vars)
+    : t('recovered.sr.unknown')
+  return [
+    t('recovered.sr.signedBy', vars),
+    standing,
+    errors,
+    r.contents != null && r.contents !== '' ? r.contents : null
+  ].filter((p): p is string => p != null).join(' ')
 }
 
 /**
@@ -102,18 +115,38 @@ export function mediumWord (r: { medium?: 'video' } | null | undefined): 'video'
 
 /** Sub-label of the durable watermark tile. TrustMark is the picture watermark; a video carries a different one (#204). */
 export function watermarkTileLabel (video: boolean): string {
-  return video ? 'Video watermark · soft binding' : 'TrustMark soft binding'
+  return video ? t('recovered.watermark.video') : t('recovered.watermark.trustmark')
 }
 
+/**
+ * The marker inject.ts passes to the popup for a file whose contents were not
+ * checked. A machine token, compared as is and never shown: the popup shows
+ * contentsNotCheckedLabel() in the reader's language.
+ */
 export const CONTENTS_NOT_CHECKED = 'Contents not checked'
 
-export function uncheckedContentsTitle (): string {
-  return 'Signed, but this file\'s contents were not checked. It is large, so only its credential was read: who signed it and when. ' +
-    'Right-click it and choose Verify to check that the file itself is as it was signed.'
+export function contentsNotCheckedLabel (): string {
+  return t('recovered.contentsNotChecked')
 }
 
-const noLabel = (medium: string): string => `No embedded content credentials were found for this ${medium}. ` +
-  'The file has no C2PA manifest, so nothing cryptographic can be verified locally.'
+export function uncheckedContentsTitle (): string {
+  return t('recovered.uncheckedContents')
+}
+
+/** Marks a credential that is amber because a trusted signer's certificate expired, not because of who signed it. */
+export const CERTIFICATE_EXPIRED = 'Certificate expired'
+
+/** Hover words for that badge: the panel's own help text, already in every language. */
+export function expiredCertificateTitle (): string {
+  return t('panel.help.expired')
+}
+
+/** The popup's label for that credential. */
+export function certificateExpiredLabel (): string {
+  return t('popup.status.certExpired')
+}
+
+const noLabel = (medium: string): string => medium === 'video' ? t('recovered.noLabel.video') : t('recovered.noLabel.image')
 
 /**
  * What to say about a file with no credentials. "We looked for a removed
@@ -126,16 +159,17 @@ export function noLabelNote (r: { recovered: RecoveredCredential | null | undefi
   if (r.recovered != null) {
     // Normally the full credential opens in the panel. This note is the fallback
     // when its details could not be loaded, and it says so rather than hiding it.
-    return recoveredNote(r.recovered) + (r.detail != null && r.detail !== '' ? ` Its full details could not be shown (${r.detail}).` : '')
+    return recoveredNote(r.recovered) + (r.detail != null && r.detail !== '' ? ' ' + t('recovered.detailsNotShown', { detail: r.detail }) : '')
   }
   const base = noLabel(r.medium ?? 'image')
-  if (r.checked) return `${base} We also looked for a copy of a label that might have been removed, and found none.`
+  const option = { option: t('options.durable.label') }
+  if (r.checked) return `${base} ${t('recovered.noLabel.checked')}`
   if (r.medium === 'video') {
     return r.detail != null && r.detail !== ''
-      ? `${base} We tried to look for a removed label and could not: ${r.detail}`
-      : `${base} If its credentials were removed, a copy may still exist: turn on "Check durable credentials online" in the extension's Options and verify again. One frame is fingerprinted in your browser and only that fingerprint is sent, never the video.`
+      ? `${base} ${t('recovered.noLabel.couldNotLook', { detail: r.detail })}`
+      : `${base} ${t('recovered.noLabel.turnOn.video', option)}`
   }
-  return `${base} If its credentials were removed, a copy may still exist: turn on "Check durable credentials online" in the extension's Options and verify again.`
+  return `${base} ${t('recovered.noLabel.turnOn', option)}`
 }
 
 /**

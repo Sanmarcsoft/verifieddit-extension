@@ -10,6 +10,7 @@ import { timestampTokensOf } from './certs/coseTimestamp.js'
 import { isContentBox, decode as jumbfDecode } from './certs/jumbf.js'
 import { getManifestFromMetadata } from './certs/metadata.js'
 import { AWAIT_ASYNC_RESPONSE, MSG_C2PA_VALIDATE_URL, type MSG_PAYLOAD } from './constants.js'
+import { compileEngineWasm } from './wasmModule'
 import { limiter, mediaCeiling, mediaFetchAllowed, readCapped, redirectPolicy, MEDIA_IDLE_MS, MEDIA_GRACE_MS, MEDIA_MIN_BYTES_PER_SECOND } from './fetchGuard.js'
 import { credentialsUnreadAtThisSize, ENGINE_DOUBT_BYTES } from './bmffScan.js'
 import { applyExclusionPolicy, judgeFile } from './dataHashPolicy.js'
@@ -21,9 +22,14 @@ import { sniffMediaType } from './recovered.js'
 import { isRevokedReadError, markRevoked, trustSettings } from './revocation.js'
 import { probeManifestStore, probeRegistries, softBindingsOf, recoverStripped, recoverVideoByFingerprint, checkRegistryRecord, type RecoveredCredential, type RegistryRecord } from './manifestStore.js'
 import { buildProvenanceGraph } from './provenanceGraph.js'
+import { readIdentities, type IdentityFacts } from './identityCards.js'
+import { readIngredientThumbnails, type ReadResource } from './ingredientThumbnails.js'
+import { timestampPrecedesCapture } from './verdict.js'
 import { type ProvenanceGraph } from './provenanceTypes.js'
-import { detectAiGeneration, type AiGeneration } from './aiDetection.js'
+import { declaredSourceTypes, detectAiGeneration, type AiGeneration } from './aiDetection.js'
+import { declaredActionNames } from './editKinds.js'
 import { blobToDataURL } from './utils.js'
+import { t, formatNumber } from './i18n'
 
 // TranslatedDictionaryCategory came from the old `c2pa` SDK's
 // selectEditsAndActivity helper, which has no equivalent in
@@ -83,12 +89,36 @@ export interface C2paResult extends ExtensionC2paResult {
   aiGeneration: AiGeneration
   // The declared digitalSourceType URI, verbatim, or null when none is present.
   digitalSourceType: string | null
+  /**
+   * Every digitalSourceType the active manifest declares, AI or not, each once
+   * and sorted (#192 origin chip). Optional so a result from an older build
+   * still renders.
+   */
+  sourceTypes?: string[]
+  /**
+   * The action names the active manifest declares, each once and sorted (#192
+   * summary card). Never their order and never their `when`: C2PA gives the
+   * order no meaning and the time is the producer's own claim.
+   */
+  declaredActions?: string[]
   // Portable provenance graph (manifests, ingredients, assertions, sensors)
   // built from the RAW c2pa-rs store before it is flattened into
   // ExtensionC2paResult. Same node/edge contract that verifieddit.com and
   // trusteddit.com render — see provenanceGraph.ts. Null when the store has no
   // diagrammable content.
   provenanceGraph: ProvenanceGraph | null
+  /**
+   * The active manifest's CAWG identity assertions, one entry each (#192
+   * Identity view): what each names and references, and what the engine said
+   * about its signature. Optional so a result from an older build still renders.
+   */
+  identities?: IdentityFacts[]
+  /**
+   * Source thumbnails from the credential's own resource store, as data URLs
+   * keyed by sourcesTree.ts thumbnailKey (#192 Sources view). Only safe raster
+   * images under a size cap; never fetched from the network.
+   */
+  ingredientThumbnails?: Record<string, string>
 }
 
 export interface C2paError extends Error {
@@ -118,7 +148,11 @@ export async function init (): Promise<void> {
   // which works in both browsers and avoids the blocked blob: worker. No patch.
   const workerUrl = new URL(chrome.runtime.getURL('c2pa-web.worker.js'))
 
-  createC2pa({ wasmSrc: wasmUrl, workerSrc: workerUrl })
+  // The module is compiled here, not by c2pa-web from the URL: Safari serves the
+  // packaged .wasm without the application/wasm type that compileStreaming
+  // demands (#168). See wasmModule.ts.
+  compileEngineWasm(wasmUrl)
+    .then(async (wasmModule) => await createC2pa({ wasmSrc: wasmModule, workerSrc: workerUrl }))
     .then(
       (newC2pa) => {
         c2pa = newC2pa
@@ -166,6 +200,15 @@ export async function init (): Promise<void> {
  * verdict is not: a malformed store must degrade to "no diagram", never to a
  * failed validation.
  */
+/** The active manifest's identity assertions; an unreadable one yields no cards rather than an error. */
+function safeIdentities (activeManifest: Manifest, store: C2paRsStore): IdentityFacts[] {
+  try {
+    return readIdentities(activeManifest, (store as { validation_results?: unknown }).validation_results)
+  } catch {
+    return []
+  }
+}
+
 function safeProvenanceGraph (store: C2paRsStore, filename: string): ProvenanceGraph | null {
   try {
     return buildProvenanceGraph(store, filename)
@@ -183,9 +226,9 @@ const REGISTERED_MANIFEST_MAX_BYTES = 20 * 1024 * 1024
  * as an embedded one. null on any failure: the caller then falls back to the
  * summary note, and never shows metadata it could not actually read.
  */
-async function registeredStore (manifestId: string): Promise<{ store: C2paRsStore, blob: Blob } | { error: string }> {
+async function registeredStore (manifestId: string): Promise<{ store: C2paRsStore, blob: Blob, readResource: ReadResource } | { error: string }> {
   try {
-    if (c2pa == null) return { error: 'engine not ready' }
+    if (c2pa == null) return { error: t('reason.registry.engineNotReady') }
     // The timer covers the headers AND the body: a registry answer that stalls
     // half way must not hold a place in the queue. The size is capped as it is read.
     const controller = new AbortController()
@@ -193,23 +236,23 @@ async function registeredStore (manifestId: string): Promise<{ store: C2paRsStor
     let bytes: Blob
     try {
       const response = await fetch(`${REGISTERED_MANIFEST_URL}/${encodeURIComponent(manifestId)}`, { credentials: 'omit', signal: controller.signal })
-      if (!response.ok) return { error: `registry answered ${response.status}` }
+      if (!response.ok) return { error: t('reason.registry.status', { status: response.status }) }
       bytes = await readCapped(response, REGISTERED_MANIFEST_MAX_BYTES, true, { onStall: () => { controller.abort() } })
     } finally {
       clearTimeout(timer)
     }
-    if (bytes.size === 0) return { error: 'unexpected size 0' }
+    if (bytes.size === 0) return { error: t('reason.registry.empty') }
     // The registry says application/c2pa but returns the signed file itself, so
     // the type is read from the bytes. Read as what it is, the file verifies.
     const type = sniffMediaType(new Uint8Array(await bytes.slice(0, 16).arrayBuffer()))
     const blob = new Blob([bytes], { type })
     const reader = await c2pa.reader.fromBlob(type, blob)
-    if (reader == null) return { error: 'the registered credential could not be read' }
+    if (reader == null) return { error: t('reason.registry.unreadable') }
     const store: C2paRsStore = await reader.manifestStore()
-    if (store.active_manifest == null || store.manifests?.[store.active_manifest] == null) return { error: 'the registered credential is empty' }
-    return { store, blob }
+    if (store.active_manifest == null || store.manifests?.[store.active_manifest] == null) return { error: t('reason.registry.noManifest') }
+    return { store, blob, readResource: async (id: string) => await reader.resourceToBytes(id) }
   } catch (error: unknown) {
-    return { error: error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 160) : 'unknown error' }
+    return { error: error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 160) : t('error.unknown') }
   }
 }
 
@@ -248,7 +291,7 @@ async function validateUrlNow (url: string, recover: boolean, probe: boolean | u
     // cross-origin and private-network rules: check it before asking (fetchGuard.ts).
     const allowed = mediaFetchAllowed(url, pageUrl)
     if (!allowed.ok) {
-      return { message: `Not fetched: ${allowed.reason}`, url, name: 'Fetch Error' } satisfies C2paError
+      return { message: t('error.notFetched', { reason: allowed.reason }), url, name: 'Fetch Error' } satisfies C2paError
     }
     // No cookies, and no redirects for a fetch nobody asked for: a redirect could
     // lead from a public address to a private one.
@@ -265,11 +308,11 @@ async function validateUrlNow (url: string, recover: boolean, probe: boolean | u
     if (response.redirected) {
       const landed = mediaFetchAllowed(response.url, pageUrl)
       if (!landed.ok) {
-        return { message: `Not used: the address redirected, and ${landed.reason}`, url, name: 'Fetch Error' } satisfies C2paError
+        return { message: t('error.notUsed', { reason: t('reason.redirected', { reason: landed.reason }) }), url, name: 'Fetch Error' } satisfies C2paError
       }
     }
     if (!response.ok) {
-      return { message: `Fetch failed: ${response.status} ${response.statusText}`, url, name: 'Fetch Error' } satisfies C2paError
+      return { message: t('error.fetchFailed', { status: `${response.status} ${response.statusText}` }), url, name: 'Fetch Error' } satisfies C2paError
     }
     // A large MP4-family file is not downloaded into memory at all (#197): its
     // credential is read from its own box and its contents are checked as a
@@ -315,8 +358,8 @@ async function validateUrlNow (url: string, recover: boolean, probe: boolean | u
     // The file does carry credentials, and the engine read none. Measured: that
     // is what it does above roughly 1 GB. Say so, rather than report a signed
     // video as unsigned.
-    const gb = (blob.size / (1024 * 1024 * 1024)).toFixed(1)
-    return { message: `This file carries Content Credentials, but at ${gb} GB it is too large for this browser to verify.`, url, name: 'Too Large' } satisfies C2paError
+    const gb = formatNumber(blob.size / (1024 * 1024 * 1024), { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false })
+    return { message: t('error.tooLargeForBrowser', { gb }), url, name: 'Too Large' } satisfies C2paError
   }
   if (reader == null) {
     // The credentials may have been stripped rather than never present. On an
@@ -339,11 +382,11 @@ async function validateUrlNow (url: string, recover: boolean, probe: boolean | u
         recoveryDetail = registered.error
       } else {
         try {
-          const result = await buildResult(registered.store, registered.blob, url, probe, recovered)
+          const result = await buildResult(registered.store, registered.blob, url, probe, recovered, false, registered.readResource)
           recovered.aiGenerated = result.aiGeneration !== 'none'
           return result
         } catch (error: unknown) {
-          recoveryDetail = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 160) : 'unknown error'
+          recoveryDetail = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 160) : t('error.unknown')
         }
       }
     }
@@ -355,7 +398,7 @@ async function validateUrlNow (url: string, recover: boolean, probe: boolean | u
   if (store.active_manifest == null || store.manifests?.[store.active_manifest] == null) {
     return { message: 'No manifest found', url, name: 'No Manifest' } satisfies C2paError
   }
-  const result = await buildResult(store, blob, url, probe, null)
+  const result = await buildResult(store, blob, url, probe, null, false, async (id) => await reader.resourceToBytes(id))
   if (revokedSigner) result.manifestStore.validationStatus = markRevoked(result.manifestStore.validationStatus)
   return result
 }
@@ -398,7 +441,7 @@ async function verifyInPieces (url: string, size: number, pageUrl: string | unde
       const stop = new AbortController()
       const began = Date.now()
       const checked = assertion == null
-        ? { result: 'unsupported' as const, why: 'the credential has no contents hash this code can read' }
+        ? { result: 'unsupported' as const, why: t('reason.bmff.noHash') }
         : await checkContents(whole, {
           boxes,
           assertion,
@@ -409,13 +452,13 @@ async function verifyInPieces (url: string, size: number, pageUrl: string | unde
             if (seconds * 1000 > MEDIA_GRACE_MS && done / seconds < MEDIA_MIN_BYTES_PER_SECOND) stop.abort()
           }
         })
-        .catch((error: unknown) => ({ result: 'unsupported' as const, why: error instanceof Error ? error.message : 'the download failed' }))
+        .catch((error: unknown) => ({ result: 'unsupported' as const, why: error instanceof Error ? error.message : t('reason.downloadFailed') }))
       if (checked.result === 'match') state = 'verified'
       else if (checked.result === 'mismatch') state = 'changed'
       else note = checked.why
     }
 
-    const result = await buildResult(store, stub, url, probe, null, true)
+    const result = await buildResult(store, stub, url, probe, null, true, async (id) => await reader.resourceToBytes(id))
     result.manifestStore.validationStatus = applyContentsCheck(result.manifestStore.validationStatus ?? [], state)
     result.contentsCheck = { state, bytes: size, ...(note != null ? { note } : {}) }
     return result
@@ -430,7 +473,7 @@ async function verifyInPieces (url: string, size: number, pageUrl: string | unde
  * whose own credentials were removed (#184): the same metadata is shown, flagged
  * as recovered, and nothing is probed again.
  */
-async function buildResult (store: C2paRsStore, blob: Blob, url: string, probe: boolean | undefined, recoveredFrom: RecoveredCredential | null, credentialOnly = false): Promise<C2paResult> {
+async function buildResult (store: C2paRsStore, blob: Blob, url: string, probe: boolean | undefined, recoveredFrom: RecoveredCredential | null, credentialOnly = false, readResource: ReadResource | null = null): Promise<C2paResult> {
   const activeLabel = store.active_manifest as string
 
   const serializedResult = await serializeC2paStore(store, blob, url)
@@ -510,7 +553,13 @@ async function buildResult (store: C2paRsStore, blob: Blob, url: string, probe: 
     // a throw degrades to "no diagram", not to an error verdict.
     aiGeneration: aiDetection.generation,
     digitalSourceType: aiDetection.digitalSourceType,
+    sourceTypes: declaredSourceTypes(activeManifest),
+    declaredActions: declaredActionNames(activeManifest),
     provenanceGraph: safeProvenanceGraph(store, serializedResult.source.filename),
+    // Both are display affordances over attacker-supplied structure, like the
+    // graph: a failure degrades to "nothing to show", never to a verdict.
+    identities: safeIdentities(activeManifest, store),
+    ingredientThumbnails: readResource != null ? await readIngredientThumbnails(store, readResource).catch(() => ({})) : {},
     // Computed downstream in the background SW (detectDurablePillars) once the
     // timestamp/trust signals are resolved.
     durablePillars: null
@@ -598,6 +647,8 @@ export interface ExtensionC2paManifest {
 }
 
 export interface ExtensionC2paResult {
+  /** A trusted timestamp earlier than the declared capture time (verdict.ts timestampPrecedesCapture). */
+  timestampBeforeCapture?: boolean
   manifestStore: {
     manifests: ExtensionC2paManifest[]
     activeManifest: number
@@ -681,7 +732,10 @@ async function serializeC2paStore (store: C2paRsStore, blob: Blob, url: string):
     filename = stripped.substring(stripped.lastIndexOf('/') + 1)
   }
 
+  const activeRaw = (store.active_manifest != null ? c2paManifests[store.active_manifest] : undefined) as { signature_info?: { time?: string | null }, assertions?: Array<{ label?: unknown, data?: unknown }> } | undefined
+
   return {
+    timestampBeforeCapture: timestampPrecedesCapture({ codes: validationStatus, signatureTime: activeRaw?.signature_info?.time, assertions: activeRaw?.assertions }),
     manifestStore: {
       manifests,
       activeManifest: activeManifestIndex,

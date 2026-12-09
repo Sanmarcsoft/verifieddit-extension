@@ -4,6 +4,7 @@
  */
 
 import { LitElement, html, css, type TemplateResult } from 'lit'
+import { t } from '../i18n'
 import { property } from 'lit/decorators.js'
 import { AUTO_SCAN_DEFAULT } from '../constants'
 
@@ -76,7 +77,7 @@ export class ToggleSwitch extends LitElement {
   `
 
   @property({ type: Boolean, reflect: true }) checked = AUTO_SCAN_DEFAULT
-  @property({ type: String, reflect: true }) label = 'Toggle'
+  @property({ type: String, reflect: true }) label = t('options.toggle.default')
 
   render (): TemplateResult {
     return html`

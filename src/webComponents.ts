@@ -9,10 +9,17 @@ import { type ExtensionC2paIngredient, type C2paResult } from './c2pa'
 import { type CertificateInfoExtended } from './certs/certs'
 import { claimsDurability, type DurablePillars } from './durableCredentials'
 import { buildExpiryEvidence, classifyExpiry, expiryReason, type ExpiryVerdict } from './signatureValidity'
-import { computeVerdict, describeValidationCode, durabilityApplies, isFatalValidationCode, revocationStatusOf, type Verdict } from './verdict'
-import { MSG_L3_INSPECT_URL, TRUSTEDDIT_LINK, taggedLink, MSG_SET_MANIFEST_STORE_PROBE, MANIFEST_STORE_PROBE_KEY, MANIFEST_STORE_PROBE_DEFAULT } from './constants'
+import { computeVerdict, describeValidationCode, durabilityApplies, isFatalValidationCode, revocationStatusOf, revocationNoteKey, type Verdict } from './verdict'
+import { MSG_L3_INSPECT_URL, TRUSTEDDIT_LINK, taggedLink, MSG_SET_MANIFEST_STORE_PROBE, MANIFEST_STORE_PROBE_KEY, MANIFEST_STORE_PROBE_DEFAULT, ICON_ONLY_KEY, ICON_ONLY_DEFAULT } from './constants'
 import { screenReaderSummary, mediumWord, watermarkTileLabel } from './recovered'
 import { contentsNote } from './bigMedia'
+import { t, tPlural, tSplit, LocaleController, type MessageKey } from './i18n'
+import { compactViewStyles, renderIdentityView, renderSourcesView, renderStatusZone, renderSummary, renderTabList, renderTabPanel, toolLabel, signerOnTrustList } from './compactViews'
+import { editKinds } from './editKinds'
+import { originChip } from './originChip'
+import { panelStatus } from './panelStatus'
+import { sourceTree, type SourceTree } from './sourcesTree'
+import { countIdentityAssertions, defaultTab, loadViewPrefs, moveFocus, saveSourcesMode, saveViewTab, tabStates, type KeyValueStore, type SourcesMode, type TabId, type TabState } from './viewTabs'
 import './provenanceDiagram'
 
 /*
@@ -47,6 +54,18 @@ interface StatusSummary {
   tone: StatusTone
   expired: boolean
   expiry: ExpiryVerdict
+  /** The codes the tone was computed from, for the revocation answer (#192). */
+  codes: string[]
+}
+
+/** chrome.storage.local as the view switcher's store, or null where there is no storage. */
+function localStore (): KeyValueStore | null {
+  const area = globalThis.chrome?.storage?.local
+  if (area == null) return null
+  return {
+    get: async (key) => await area.get(key),
+    set: async (items) => { await area.set(items) }
+  }
 }
 
 /*
@@ -105,6 +124,7 @@ export class C2paOverlay extends LitElement {
   static styles = [
     sharedStyles,
     overlayHostStyles,
+    compactViewStyles,
     css`
       * {
           font-family: var(--font-family);
@@ -143,44 +163,6 @@ export class C2paOverlay extends LitElement {
 
       #card > * { position: relative; }
 
-      /* ── Header ─────────────────────────────────────────────────── */
-      .header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          padding-bottom: 10px;
-          border-bottom: 1px solid var(--border-color);
-      }
-
-      .header-left {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          min-width: 0;
-      }
-
-      .brand {
-          letter-spacing: 0.14em;
-          text-transform: uppercase;
-          font-size: 10px;
-          font-weight: var(--font-bold);
-          color: var(--text-dim);
-          white-space: nowrap;
-      }
-
-      .status-badge {
-          flex: none;
-          border-radius: 4px;
-          padding: 3px 8px;
-          font-size: 10px;
-          font-weight: var(--font-bold);
-          letter-spacing: 0.1em;
-          text-transform: uppercase;
-      }
-      .status-badge.verified  { background: rgba(16, 185, 129, 0.14); color: var(--ok); }
-      .status-badge.authentic { background: rgba(56, 189, 248, 0.14); color: var(--accent); }
-      .status-badge.recovered { background: rgba(96, 165, 250, 0.18); color: #93c5fd; }
       .recovered-banner {
         margin: 8px 0 10px;
         padding: 8px 10px;
@@ -196,8 +178,6 @@ export class C2paOverlay extends LitElement {
       .recovered-others { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(147, 197, 253, 0.25); }
       .recovered-others ul { margin: 4px 0 0; padding-left: 16px; }
       .recovered-others li { margin: 2px 0; }
-      .status-badge.invalid   { background: rgba(244, 63, 94, 0.14);  color: var(--bad); }
-      .status-badge.unsigned  { background: rgba(245, 158, 11, 0.14); color: var(--warn); }
 
       /* ── Title row (thumbnail + media) ──────────────────────────── */
       .title {
@@ -249,7 +229,7 @@ export class C2paOverlay extends LitElement {
       .errors .eh { color: var(--bad); font-weight: var(--font-bold); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
       .errors ul { margin: 6px 0 0; padding-left: 18px; }
       .errors li { color: #fecdd3; font-size: 11px; margin-bottom: 2px; }
-      .revocation { margin-top: 8px; color: var(--text-dim); font-size: 11px; }
+      .revocation { margin-top: 4px; color: var(--text-dim); font-size: 11px; }
 
       /* ── Footer (inspect link) ──────────────────────────────────── */
       /* Secondary action: present and findable, never competing with the
@@ -257,9 +237,8 @@ export class C2paOverlay extends LitElement {
       .sign-cta {
           margin-left: auto;
           text-decoration: none;
-          opacity: 0.85;
       }
-      .sign-cta:hover { opacity: 1; text-decoration: underline; }
+      .sign-cta:hover { text-decoration: underline; }
 
       .footer {
           margin-top: 14px;
@@ -270,7 +249,7 @@ export class C2paOverlay extends LitElement {
           align-items: center;
           gap: 8px;
           font-size: 11px;
-          color: var(--text-dim);
+          color: var(--text);
       }
       .link {
           color: var(--accent);
@@ -280,40 +259,17 @@ export class C2paOverlay extends LitElement {
       }
       .link:hover { color: var(--accent-bright); }
 
-      .more {
-          display: inline-block;
-          padding: 4px 10px;
-          font-size: 11px;
-          color: var(--text);
-          background: transparent;
-          border: 1px solid var(--border-strong);
-          border-radius: 6px;
-          cursor: pointer;
-      }
-      .more:hover { background: var(--glass-bg-soft); }
-
-      /* The graph is the headline capability, so it gets room in the panel
-         proper rather than the cramped treatment a collapsible section gets. */
+      /* The Diagram tab (#192): the provenance graph, full width. */
       .provenance-feature {
           display: block;
-          margin-top: 10px;
-      }
-      .provenance-feature-label {
-          font-size: 11px;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: var(--text-dim, #94a3b8);
-          margin-bottom: 6px;
       }
       .provenance-feature c2pa-provenance-graph {
           display: block;
           width: 100%;
       }
 
-      .additional-info {
-          overflow: hidden;
-          max-height: 0;
-          transition: max-height 0.3s ease-in-out;
+      /* The Details tab (#192): today's sections, in their old order. */
+      .details-sections {
           display: flex;
           flex-direction: column;
           gap: 4px;
@@ -351,6 +307,9 @@ export class C2paOverlay extends LitElement {
 
   private _c2paResult: C2paResult | undefined
 
+  // Redraws the panel in a new language without a reload.
+  private readonly _locale = new LocaleController(this)
+
   private thumbprintUrl?: string
 
   private signer?: string
@@ -359,59 +318,95 @@ export class C2paOverlay extends LitElement {
 
   private status?: StatusSummary
 
-  @property({ type: Boolean })
-    additionalInfoCollapsed = true
+  /** The view shown in Zone 3 (#192). Decided per image by defaultTab(). */
+  @state() private activeTab: TabId = 'details'
 
-  toggleAdditionalInfo = (): void => {
-    this.additionalInfoCollapsed = !this.additionalInfoCollapsed
+  /** Tree or Thumbnails inside the Sources view, remembered like the tab. */
+  @state() private sourcesMode: SourcesMode = 'tree'
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const additionalInfoEl = this.shadowRoot!.querySelector('.additional-info')!
-    const div: HTMLDivElement = additionalInfoEl as HTMLDivElement
-    if (this.additionalInfoCollapsed) {
-      C2paCollapsible.close()
-      // Clip again BEFORE animating shut, or the content spills during collapse.
-      div.style.overflow = 'hidden'
-      div.style.maxHeight = div.scrollHeight + 'px'
-      void div.offsetHeight
-      div.style.maxHeight = '0'
-    } else {
-      div.style.maxHeight = 'none'
-      const height = div.scrollHeight + 'px'
-      div.style.maxHeight = '0'
-      void div.offsetHeight
-      div.style.maxHeight = height
-      let settled = false
-      const settle = (): void => {
-        if (settled) return
-        settled = true
-        div.style.maxHeight = 'none'
-        // `overflow: hidden` exists only to clip the slide-open animation. Left
-        // in place afterwards it silently clips anything the sections grow into
-        // AFTER this height was measured — and the height is measured while
-        // every collapsible is still shut. Opening "Provenance chain" then adds
-        // ~400px of diagram whose bottom edge, including the zoom/Fit/Full
-        // screen control row, lands outside the box: laid out, invisible, and
-        // not hit-testable, so clicking Full screen did nothing at all
-        // (elementFromPoint at the button returned the overlay host, #141).
-        // Once the animation is done there is nothing left to clip.
-        div.style.overflow = 'visible'
-        div.removeEventListener('transitionend', settle)
-        clearTimeout(timer)
-      }
-      // The panel must not depend on an animation event to become usable.
-      // `sharedStyles` kills every transition under
-      // `prefers-reduced-motion: reduce`, so `transitionend` never fires for
-      // anyone who has that system setting on — and the panel then stays frozen
-      // at the height it had while all sections were shut, with overflow still
-      // hidden. Every section still toggled; the revealed content was simply
-      // clipped away, so the disclosure arrows read as dead. A background tab,
-      // a display with the transition optimised out, or a second click during
-      // the animation produce the same silence. The timer is the guarantee and
-      // `transitionend` is only the fast path.
-      const timer = setTimeout(settle, 400)
-      div.addEventListener('transitionend', settle)
-    }
+  /** Whether the (?) explanation under the status is open. */
+  @state() private explainOpen = false
+  /** Rows of the Sources tree whose own sources are shown, by row key. Reset for each image. */
+  @state() private expandedSources: ReadonlySet<string> = new Set()
+
+  /** The reader's icon-only preference (#184): the panel drops colour with the badges. */
+  @state() private iconOnly = ICON_ONLY_DEFAULT
+
+  /** The tab the reader last chose, as stored; used only when this image has data for it. */
+  private rememberedTab: TabId | null = null
+
+  private readonly store = localStore()
+
+  private readonly onStorageChange = (changes: Record<string, chrome.storage.StorageChange>, area: string): void => {
+    if (area === 'local' && ICON_ONLY_KEY in changes) this.iconOnly = changes[ICON_ONLY_KEY].newValue === true
+  }
+
+  connectedCallback (): void {
+    super.connectedCallback()
+    void this.loadPreferences()
+    try { chrome.storage.onChanged.addListener(this.onStorageChange) } catch { /* no storage events here */ }
+  }
+
+  disconnectedCallback (): void {
+    try { chrome.storage.onChanged.removeListener(this.onStorageChange) } catch { /* no storage events here */ }
+    super.disconnectedCallback()
+  }
+
+  private async loadPreferences (): Promise<void> {
+    if (this.store == null) return
+    const unread: Record<string, unknown> = {}
+    const [prefs, stored] = await Promise.all([
+      loadViewPrefs(this.store),
+      this.store.get(ICON_ONLY_KEY).catch(() => unread)
+    ])
+    this.iconOnly = stored[ICON_ONLY_KEY] === true
+    this.sourcesMode = prefs.sourcesMode
+    this.rememberedTab = prefs.tab
+    // The preference may arrive after the result: choose again with it.
+    if (this._c2paResult != null) this.activeTab = defaultTab(this.tabStatesFor(this._c2paResult), this.rememberedTab)
+  }
+
+  private tabStatesFor (r: C2paResult): TabState[] {
+    const active = r.manifestStore.manifests[r.manifestStore.activeManifest]
+    return tabStates({
+      ingredientCount: active?.ingredients?.length ?? 0,
+      identityCount: countIdentityAssertions(r.assertionLabels ?? []),
+      diagramNodeCount: r.provenanceGraph?.nodes.length ?? 0
+    })
+  }
+
+  private readonly selectTab = (id: TabId): void => {
+    this.activeTab = id
+    this.rememberedTab = id
+    if (this.store != null) void saveViewTab(this.store, id)
+  }
+
+  /** Arrow keys, Home and End move between enabled tabs and select the one reached. */
+  private readonly onTabKeydown = (e: KeyboardEvent): void => {
+    if (this._c2paResult == null) return
+    const to = moveFocus(this.tabStatesFor(this._c2paResult), this.activeTab, e.key)
+    if (to == null) return
+    e.preventDefault()
+    this.selectTab(to)
+    void this.updateComplete.then(() => {
+      (this.shadowRoot?.getElementById(`tab-${to}`) as HTMLElement | null)?.focus()
+    })
+  }
+
+  private readonly selectSourcesMode = (mode: SourcesMode): void => {
+    this.sourcesMode = mode
+    if (this.store != null) void saveSourcesMode(this.store, mode)
+  }
+
+  private readonly toggleSource = (key: string): void => {
+    const next = new Set(this.expandedSources)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    this.expandedSources = next
+  }
+
+  private readonly toggleExplain = (): void => {
+    this.explainOpen = !this.explainOpen
   }
 
   @property({ type: Object })
@@ -435,8 +430,13 @@ export class C2paOverlay extends LitElement {
       this.thumbprintUrl = chrome.runtime.getURL('icons/audio.svg')
     }
     const activeManifest = newValue?.manifestStore?.manifests[newValue.manifestStore.activeManifest]
-    this.signer = activeManifest?.signatureInfo.issuer ?? 'unknown entity'
-    this.trustList = newValue?.trustList?.tlInfo.name ?? 'unknown'
+    // Kept raw; the words for "unknown" are chosen at render, in the current language.
+    this.signer = activeManifest?.signatureInfo.issuer ?? undefined
+    this.trustList = newValue?.trustList?.tlInfo.name ?? undefined
+    // Each image opens on the remembered view when it has data for it (#192).
+    this.activeTab = defaultTab(this.tabStatesFor(newValue), this.rememberedTab)
+    this.explainOpen = false
+    this.expandedSources = new Set()
   }
 
   private setStatus (c2paResult: C2paResult): StatusSummary {
@@ -465,7 +465,7 @@ export class C2paOverlay extends LitElement {
       (c2paResult.manifestStore?.manifests?.length ?? 0) > 0
     // Contents that were not checked cap the verdict: never 'verified' (verdict.ts).
     const tone: StatusTone = computeVerdict({ codes, signed, trusted, contentsUnchecked: c2paResult.contentsCheck?.state === 'not-checked' })
-    return { errors, trusted, tone, expired, expiry }
+    return { errors, trusted, tone, expired, expiry, codes }
   }
 
   private readonly handleClick = (): void => {
@@ -484,8 +484,8 @@ export class C2paOverlay extends LitElement {
     const tstTokens = c2paResult.tstTokens ?? []
     const tsaTrusted = c2paResult.tsaTrustList != null
     const tsLabel = tstTokens.length === 0
-      ? 'none'
-      : tsaTrusted ? 'RFC 3161 · trusted' : 'RFC 3161'
+      ? t('panel.log.timestamp.none')
+      : tsaTrusted ? t('panel.log.timestamp.trusted') : 'RFC 3161'
 
     // #161: a trust-list match alone is not a green tick when the signing cert
     // has expired and nothing places the signature inside the validity window.
@@ -495,30 +495,31 @@ export class C2paOverlay extends LitElement {
     const expiryKind = this.status?.expiry?.kind ?? 'not-expired'
     const expiredNoTs = expiryKind === 'uncovered' || expiryKind === 'covered-untrusted-tsa'
     const expiredNote = expiryKind === 'covered-untrusted-tsa'
-      ? 'cert expired, timestamp authority unrecognised'
-      : 'cert expired, no timestamp covers it'
+      ? t('panel.log.trust.expiredUnrecognisedTsa')
+      : t('panel.log.trust.expiredUncovered')
+    const trustListName = this.trustListName()
     const trustLabel = !trusted
-      ? 'not in trust list'
+      ? t('panel.log.trust.notInList')
       : expiredNoTs
-          ? `${this.trustList ?? 'trust list'} · ${expiredNote}`
-          : (this.trustList ?? 'trust list')
+          ? `${trustListName} · ${expiredNote}`
+          : trustListName
 
     // [key, value, valueClass, typeSpeed]
     const rows: Array<[string, string, string, number]> = [
-      ['signer', this.signer ?? 'unknown', trusted && !expiredNoTs ? 'ok' : '', 12],
-      ['trust', trustLabel, trusted && !expiredNoTs ? 'ok' : 'dim', 10],
-      ['timestamp', tsLabel, tstTokens.length === 0 ? 'dim' : (tsaTrusted ? 'ok' : ''), 14],
-      ['manifests', String(manifestCount), 'dim', 24]
+      [t('panel.log.signer'), this.signerName(), trusted && !expiredNoTs ? 'ok' : '', 12],
+      [t('panel.log.trust'), trustLabel, trusted && !expiredNoTs ? 'ok' : 'dim', 10],
+      [t('panel.log.timestamp'), tsLabel, tstTokens.length === 0 ? 'dim' : (tsaTrusted ? 'ok' : ''), 14],
+      [t('panel.log.manifests'), String(manifestCount), 'dim', 24]
     ]
     if (errors) {
-      rows.push(['result', 'validation errors present', 'bad', 14])
+      rows.push([t('panel.log.result'), t('panel.log.result.errors'), 'bad', 14])
     } else if (this.status?.expired === true) {
       // Expired signer cert is an expiry note, not an integrity failure. A
       // timestamp from a recognised authority answers it outright, so say so
       // rather than leaving the user with a bare "expired".
-      rows.push(['cert', expiryKind === 'covered-trusted'
-        ? 'signing certificate expired · covered by trusted timestamp'
-        : 'signing certificate expired', 'dim', 14])
+      rows.push([t('panel.log.cert'), expiryKind === 'covered-trusted'
+        ? t('panel.log.cert.expiredCovered')
+        : t('panel.log.cert.expired'), 'dim', 14])
     }
 
     return html`
@@ -540,43 +541,48 @@ export class C2paOverlay extends LitElement {
     if (fatal.length === 0) return nothing
     return html`
       <div class="errors reveal" style="animation-delay:560ms">
-        <div class="eh">⚠ Validation errors</div>
+        <div class="eh">${t('panel.errors.heading')}</div>
         <ul>${fatal.map((v) => html`<li title="${v}">${describeValidationCode(v)}</li>`)}</ul>
       </div>
     `
   }
 
   /**
-   * What an OCSP answer said about the signing certificate (#209). A revoked
+   * What an OCSP answer or the revocation list said about the signing certificate (#209). A revoked
    * certificate is already listed as an error; the other answers get one quiet
    * line, and no line at all when nothing was checked.
    */
   private renderRevocation (validation: string[]): TemplateResult | typeof nothing {
     const status = revocationStatusOf(validation)
-    const text = {
-      good: 'Signing certificate: not revoked (OCSP).',
-      unknown: 'Signing certificate: its issuer does not know this certificate (OCSP).',
-      unreachable: 'Signing certificate: revocation could not be checked, the issuer did not answer.'
-    }[status as 'good' | 'unknown' | 'unreachable']
-    if (text == null) return nothing
-    return html`<div class="revocation reveal" data-revocation="${status}" style="animation-delay:560ms">${text}</div>`
+    const key = revocationNoteKey(status)
+    if (key == null) return nothing
+    return html`<span data-revocation="${status}">${t(key)}</span>`
+  }
+
+  /**
+   * One compact block (overlay height budget, test/e2e/cr-click.spec.ts): the
+   * revocation line, a trusted-timestamp-before-capture note when it applies,
+   * and "How this was checked" as a collapsed disclosure on the same block
+   * (Hacker Factor, 2026-10-15; verifieddit-www#612).
+   */
+  private renderChecks (validation: string[], timestampBeforeCapture: boolean | undefined): TemplateResult {
+    return html`
+      <div class="revocation reveal" style="animation-delay:560ms">
+        ${this.renderRevocation(validation)}
+        ${timestampBeforeCapture === true ? html` <span data-timestamp="before-capture">${t('panel.timestamp.beforeCapture')}</span>` : nothing}
+        <details data-policy style="display:inline"><summary style="display:inline;cursor:pointer">${t('panel.policy.heading')}</summary> ${t('panel.policy.body')}</details>
+      </div>
+    `
   }
 
   render (): TemplateResult {
     const c2paResult = this._c2paResult
     if (c2paResult == null) {
-      return html`<div id="card">No c2pa result</div>`
+      return html`<div id="card">${t('panel.noResult')}</div>`
     }
     const tone = this.status?.tone ?? 'authentic'
     const activeManifest = c2paResult.manifestStore.manifests[c2paResult.manifestStore.activeManifest]
-    let mediaType = (c2paResult.source?.type ?? 'unknown/unknown').split('/')[0]
-    mediaType = mediaType.charAt(0).toUpperCase() + mediaType.slice(1)
-    const format = c2paResult.source?.type ?? ''
-    const thumbnailUrl = this.thumbprintUrl ?? chrome.runtime.getURL('icons/video.svg')
-    const pillars = c2paResult.durablePillars ?? null
-
-    // Pillars reveal after the log rows + a small beat.
-    const pillarsDelay = 4 * 110 + 200
+    const mediaType = mediaTypeLabel((c2paResult.source?.type ?? 'unknown/unknown').split('/')[0])
 
     const trusted = this.status?.trusted === true
     const hasErrors = this.status?.errors === true
@@ -594,23 +600,41 @@ export class C2paOverlay extends LitElement {
     // being signed (recovered.ts screenReaderSummary).
     const srSummary = screenReaderSummary({
       mediaType,
-      signer: this.signer,
+      signer: this.signerName(),
       trusted,
-      trustList: this.trustList,
+      trustList: this.trustListName(),
       expiredReason,
       hasErrors,
       recovered: c2paResult.recoveredFrom,
       contents: contents
     })
 
+    // Zone 1 (#192): the verdict computed in setStatus, named by panelStatus.ts.
+    const durable = c2paResult.recoveredFrom == null && c2paResult.durablePillars?.manifestStore === 'verified'
+    const status = panelStatus({
+      verdict: tone,
+      expiry: expiryVerdict,
+      codes: this.status?.codes ?? [],
+      aiGeneration: c2paResult.aiGeneration ?? 'none',
+      recovered: c2paResult.recoveredFrom != null,
+      contentsUnchecked: c2paResult.contentsCheck?.state === 'not-checked',
+      durable,
+      timestampBeforeCapture: c2paResult.timestampBeforeCapture
+    })
+    const tabs = this.tabStatesFor(c2paResult)
+
     return html`
     <div id="card">
       <div class="sr-summary" role="status" aria-live="polite">${srSummary}</div>
-      <div class="header reveal" style="animation-delay:0ms">
-        <div class="header-left">
-          <span class="brand">Content Credentials</span>
-        </div>
-        <span class="status-badge ${c2paResult.recoveredFrom != null ? 'recovered' : tone}">${c2paResult.recoveredFrom != null ? 'recovered' : c2paResult.contentsCheck?.state === 'not-checked' ? 'contents not checked' : tone}</span>
+      <div class="reveal" style="animation-delay:0ms">
+        ${renderStatusZone({
+          status,
+          origin: originChip(c2paResult.sourceTypes ?? []),
+          durable,
+          iconOnly: this.iconOnly,
+          explainOpen: this.explainOpen,
+          onToggleExplain: this.toggleExplain
+        })}
       </div>
 
       ${contents != null
@@ -618,23 +642,104 @@ export class C2paOverlay extends LitElement {
         : nothing}
       ${c2paResult.recoveredFrom != null
         ? html`<div class="recovered-banner reveal" style="animation-delay:40ms" role="note">
-            <strong>Recovered from a registry.</strong>
-            These credentials are not in this file. Its own label was removed, and everything below comes from a registered ${mediumWord(c2paResult.recoveredFrom)} that matches it
-            (${c2paResult.recoveredFrom.similarityScore}% match, ${c2paResult.recoveredFrom.registry}).
-            It describes the original. This copy may have been changed since.
+            <strong>${t('panel.recovered.heading')}</strong>
+            ${t(mediumWord(c2paResult.recoveredFrom) === 'video' ? 'panel.recovered.body.video' : 'panel.recovered.body.picture', { score: c2paResult.recoveredFrom.similarityScore, registry: c2paResult.recoveredFrom.registry })}
             ${c2paResult.recoveredFrom.otherMatches?.length > 0
               ? html`<div class="recovered-others">
-                  <strong>${c2paResult.recoveredFrom.otherMatches.length} other registered record${c2paResult.recoveredFrom.otherMatches.length === 1 ? ' also matches' : 's also match'} this ${mediumWord(c2paResult.recoveredFrom)}.</strong>
-                  The same ${mediumWord(c2paResult.recoveredFrom)} was signed more than once, so the one shown may not be the exact credential that was removed.
+                  <strong>${tPlural(mediumWord(c2paResult.recoveredFrom) === 'video' ? 'panel.recovered.others.video' : 'panel.recovered.others.picture', c2paResult.recoveredFrom.otherMatches.length)}</strong>
+                  ${t(mediumWord(c2paResult.recoveredFrom) === 'video' ? 'panel.recovered.signedTwice.video' : 'panel.recovered.signedTwice.picture')}
                   <ul>
-                    ${c2paResult.recoveredFrom.otherMatches.map((m) => html`<li>${m.filename ?? 'unnamed file'}, signed ${m.signedAt != null ? m.signedAt.slice(0, 19).replace('T', ' ') : 'at an unknown time'} (${m.similarityScore}% match)</li>`)}
+                    ${c2paResult.recoveredFrom.otherMatches.map((m) => html`<li>${m.signedAt != null
+                      ? t('panel.recovered.otherItem', { file: m.filename ?? t('panel.recovered.unnamedFile'), time: m.signedAt.slice(0, 19).replace('T', ' '), score: m.similarityScore })
+                      : t('panel.recovered.otherItem.noTime', { file: m.filename ?? t('panel.recovered.unnamedFile'), score: m.similarityScore })}</li>`)}
                   </ul>
                 </div>`
               : nothing}
           </div>`
         : nothing}
 
-      <div class="title reveal" style="animation-delay:80ms">
+      <div class="reveal" style="animation-delay:80ms">
+        ${renderSummary({
+          signer: this.signerName(),
+          signerTrusted: signerOnTrustList(status.state),
+          tool: toolLabel(activeManifest?.claimGenerator),
+          edits: editKinds(c2paResult.declaredActions ?? [])
+        })}
+      </div>
+
+      <div class="reveal" style="animation-delay:120ms">
+        ${renderTabList({ states: tabs, active: this.activeTab, onSelect: this.selectTab, onKeydown: this.onTabKeydown })}
+        ${renderTabPanel(this.activeTab, {
+          sources: () => {
+            const tree: SourceTree = sourceTree(c2paResult.provenanceGraph)
+            return renderSourcesView({
+              mode: this.sourcesMode,
+              onMode: this.selectSourcesMode,
+              tree,
+              expanded: this.expandedSources,
+              onToggle: this.toggleSource,
+              thumbnails: c2paResult.ingredientThumbnails ?? {},
+              iconOnly: this.iconOnly,
+              // No graph could be built from this credential: list what its manifest names.
+              fallback: html`<c2pa-grid-display .items="${ingredientItems(activeManifest?.ingredients)}"></c2pa-grid-display>`
+            })
+          },
+          identity: () => renderIdentityView(c2paResult.identities ?? [], this.iconOnly),
+          diagram: () => this.renderDiagram(c2paResult),
+          details: () => this.renderDetails(c2paResult)
+        })}
+      </div>
+
+      <div class="footer reveal" style="animation-delay:160ms">
+        <span>${tSplit('panel.inspectOn', 'link')[0]}<span class="link" @click="${this.handleClick}">Verifieddit</span>${tSplit('panel.inspectOn', 'link')[1]}</span>
+        <!--
+          The one route from "I can verify other people's content" to "I could
+          sign my own". A plain outbound link the user chooses to click: no new
+          permission, no request made on its own, and the extension records
+          nothing about whether it is used. The ?src= is disclosed in the
+          trusteddit.com privacy policy, section 2.5.
+        -->
+        <a
+          class="link sign-cta"
+          href="${taggedLink(TRUSTEDDIT_LINK, 'extension-panel')}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >${t('popup.cta.action')}</a>
+      </div>
+    </div>
+    `
+  }
+
+  /**
+   * The Diagram tab (#192). The provenance graph is the thing this extension
+   * does that a padlock icon cannot; it now has a view of its own instead of
+   * sitting in the panel body under everything else. The tab is disabled when
+   * the store yields no graph, so this always has nodes to draw.
+   */
+  private renderDiagram (c2paResult: C2paResult): TemplateResult | typeof nothing {
+    const graph = c2paResult.provenanceGraph
+    if (graph == null || graph.nodes.length === 0) return nothing
+    return html`<div class="provenance-feature"><c2pa-provenance-graph .graph=${graph}></c2pa-provenance-graph></div>`
+  }
+
+  /**
+   * The Details tab (#192): what the panel showed before, in the same order and
+   * unchanged. The file, the verification log, the durability pillars, any
+   * integrity failures and the revocation answer, then the collapsible sections.
+   */
+  private renderDetails (c2paResult: C2paResult): TemplateResult {
+    const tone = this.status?.tone ?? 'authentic'
+    const activeManifest = c2paResult.manifestStore.manifests[c2paResult.manifestStore.activeManifest]
+    const mediaType = mediaTypeLabel((c2paResult.source?.type ?? 'unknown/unknown').split('/')[0])
+    const format = c2paResult.source?.type ?? ''
+    const thumbnailUrl = this.thumbprintUrl ?? chrome.runtime.getURL('icons/video.svg')
+    const pillars = c2paResult.durablePillars ?? null
+    // Pillars reveal after the log rows + a small beat.
+    const pillarsDelay = 4 * 110 + 200
+    const graph = c2paResult.provenanceGraph
+
+    return html`
+      <div class="title reveal" style="animation-delay:0ms">
         <div class="thumbnailFrame">
           <img class="thumbnail" src="${thumbnailUrl}" alt="">
         </div>
@@ -651,88 +756,50 @@ export class C2paOverlay extends LitElement {
         : nothing}
 
       ${this.renderErrors(c2paResult.recoveredFrom != null ? c2paResult.manifestStore.validationStatus.filter((c: string) => !isAssetBindingCode(c)) : c2paResult.manifestStore.validationStatus)}
-      ${this.renderRevocation(c2paResult.manifestStore.validationStatus)}
+      ${c2paResult.recoveredFrom == null ? this.renderChecks(c2paResult.manifestStore.validationStatus, c2paResult.timestampBeforeCapture) : html`<div class="revocation reveal" style="animation-delay:560ms">${this.renderRevocation(c2paResult.manifestStore.validationStatus)}</div>`}
 
-      <!--
-        The provenance graph is the thing this extension does that a padlock
-        icon cannot. It used to sit two clicks down: inside .additional-info,
-        behind "View more", then inside a collapsed "Provenance chain" section.
-        Almost nobody dug that far, so the headline capability was invisible in
-        normal use. It now opens with the panel. The grid fallback stays under
-        "View more" for assets whose store yields no graph.
-      -->
-      ${(() => {
-        const graph = c2paResult.provenanceGraph
-        if (graph == null || graph.nodes.length === 0) return nothing
-        return html`
-          <div class="provenance-feature reveal" style="animation-delay:${pillarsDelay + 120}ms">
-            <div class="provenance-feature-label">Provenance chain</div>
-            <c2pa-provenance-graph .graph=${graph}></c2pa-provenance-graph>
-          </div>
-        `
-      })()}
-
-      <div class="footer reveal" style="animation-delay:${pillarsDelay + 160}ms">
-        <span>Inspect on <span class="link" @click="${this.handleClick}">Verifieddit</span></span>
-        <!--
-          The one route from "I can verify other people's content" to "I could
-          sign my own". A plain outbound link the user chooses to click: no new
-          permission, no request made on its own, and the extension records
-          nothing about whether it is used. The ?src= is disclosed in the
-          trusteddit.com privacy policy, section 2.5.
-        -->
-        <a
-          class="link sign-cta"
-          href="${taggedLink(TRUSTEDDIT_LINK, 'extension-panel')}"
-          target="_blank"
-          rel="noopener noreferrer"
-        >Sign your own content with Trusteddit</a>
-      </div>
-
-      <div class="additional-info">
+      <div class="details-sections">
         <c2pa-collapsible>
-          <span slot="header">Edits and Activity</span>
-          <div slot="content"><c2pa-grid-display .items="${activityItems(this.c2paResult?.editsAndActivity ?? undefined)}"></c2pa-grid-display></div>
+          <span slot="header">${t('panel.section.activity')}</span>
+          <div slot="content"><c2pa-grid-display .items="${activityItems(c2paResult.editsAndActivity ?? undefined)}"></c2pa-grid-display></div>
         </c2pa-collapsible>
-        ${(() => {
-          // #131: the graph and the grid are alternatives, never both. The graph
-          // is built upstream in c2pa.ts from the RAW c2pa-rs store, so it
-          // carries assertions, sensor telemetry, relationships and
-          // per-ingredient validation that the flattened result drops. When we
-          // have one it is rendered above, in the panel proper; this collapsible
-          // only carries the ingredient grid for stores that yield no graph.
-          const graph = c2paResult.provenanceGraph
-          if (graph != null && graph.nodes.length > 0) return nothing
-          return html`
+        ${graph != null && graph.nodes.length > 0
+          // #131: the graph and the ingredient grid are alternatives, never both.
+          // With a graph, the Diagram tab draws it; this section carries the grid
+          // only for stores that yield no graph.
+          ? nothing
+          : html`
             <c2pa-collapsible>
-              <span slot="header">Provenance chain</span>
+              <span slot="header">${t('panel.provenance')}</span>
               <div slot="content">
                 <c2pa-grid-display .items="${ingredientItems(activeManifest.ingredients)}"></c2pa-grid-display>
               </div>
             </c2pa-collapsible>
-          `
-        })()}
+          `}
         <c2pa-collapsible>
-          <span slot="header">Signature</span>
+          <span slot="header">${t('panel.section.signature')}</span>
           <div slot="content"><c2pa-grid-display .items="${signatureItems(activeManifest.signatureInfo ?? null)}"></c2pa-grid-display></div>
         </c2pa-collapsible>
         <c2pa-collapsible>
-          <span slot="header">Certificates</span>
-          <div slot="content"><c2pa-grid-display .items="${certificateItems(this.c2paResult?.certChain ?? [])}"></c2pa-grid-display></div>
+          <span slot="header">${t('panel.section.certificates')}</span>
+          <div slot="content"><c2pa-grid-display .items="${certificateItems(c2paResult.certChain ?? [])}"></c2pa-grid-display></div>
         </c2pa-collapsible>
       </div>
-
-      <button class="more" @click="${this.toggleAdditionalInfo}">
-        ${this.additionalInfoCollapsed ? 'View more' : 'View less'}
-      </button>
-    </div>
     `
   }
 
+  /** The signer's name, or the words for an unknown one. */
+  private signerName (): string {
+    return this.signer ?? t('panel.unknownEntity')
+  }
+
+  private trustListName (): string {
+    return this.trustList ?? t('panel.unknown')
+  }
+
+  /** Shut any open section when the panel closes. */
   public close (): void {
-    if (!this.additionalInfoCollapsed) {
-      this.toggleAdditionalInfo()
-    }
+    C2paCollapsible.close()
   }
 }
 
@@ -824,34 +891,36 @@ export class C2paTypewriter extends LitElement {
  */
 const PILLAR_DEFS: Array<{
   key: keyof DurablePillars
-  label: string
-  sub: string
+  /** Message keys, looked up at render so the tiles follow a language change. */
+  label: MessageKey
+  sub: MessageKey | null
   icon: TemplateResult
   /** Plain-language explanation, shown when the pillar is clicked. */
-  detail: string
+  detail: MessageKey
   /** True when confirming this pillar requires sending anything off-device. */
   needsConsent?: boolean
 }> = [
   {
     key: 'signedAndTimestamped',
-    label: 'Signed & timestamped',
-    sub: 'C2PA + RFC 3161',
-    detail: 'The file carries a cryptographic signature and a trusted timestamp proving when it was signed. Checked entirely on your device; nothing is sent anywhere.',
+    label: 'panel.pillar.signed.label',
+    // Standard names, the same in every language.
+    sub: null,
+    detail: 'panel.pillar.signed.detail',
     icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 12 2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>`
   },
   {
     key: 'trustmark',
-    label: 'Durable watermark',
-    sub: 'TrustMark soft binding',
-    detail: 'The file declares an invisible watermark, so its credential can be recovered even if the metadata is stripped by a re-encode or a screenshot. Read from the signed manifest on your device; nothing is sent anywhere.',
+    label: 'panel.pillar.watermark.label',
+    sub: 'recovered.watermark.trustmark',
+    detail: 'panel.pillar.watermark.detail',
     icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11a1.8 1.8 0 0 1 1.8 1.8c0 1.9-.2 3.6-.9 5.2"/><path d="M9.2 11.6a3 3 0 0 1 5.6 1.2c0 2.6-.3 4.6-1.1 6.6"/><path d="M6.6 12a5.4 5.4 0 0 1 10.8 0c0 1.4-.1 2.8-.5 4.1"/><path d="M4.6 13.2a7.4 7.4 0 0 1 14.8-.6"/></svg>`
   },
   {
     key: 'manifestStore',
-    label: 'Cloud-recoverable',
-    sub: 'manifest store · probe',
+    label: 'panel.pillar.store.label',
+    sub: 'panel.pillar.store.sub',
     needsConsent: true,
-    detail: 'Confirming this means asking manifests.sanmarcsoft.com whether a credential is actually registered for this image. That request sends a perceptual fingerprint of the image — a short hash, never the image itself, and nothing identifying you or your device. If the signed credentials name a watermark, its name and value are also sent to api.verifieddit.com, which asks the public registry that owns it. It is off until you turn it on.',
+    detail: 'panel.pillar.store.detail',
     icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>`
   }
 ]
@@ -870,6 +939,8 @@ export class C2paPillars extends LitElement {
   @state() private openPillar: keyof DurablePillars | null = null
   /** Mirrors the stored opt-in so the panel can show the right action. */
   @state() private probeEnabled = false
+
+  private readonly _locale = new LocaleController(this)
 
   connectedCallback (): void {
     super.connectedCallback()
@@ -1030,8 +1101,8 @@ export class C2paPillars extends LitElement {
     return html`
       <div class="wrap">
         <div class="head">
-          <span class="label">Durable Content Credentials</span>
-          <span class="chip ${p.durable && this.signerTrusted ? 'on' : 'off'}">${p.count}/3 verified</span>
+          <span class="label">${t('panel.pillars.heading')}</span>
+          <span class="chip ${p.durable && this.signerTrusted ? 'on' : 'off'}">${t('panel.pillars.count', { count: p.count })}</span>
         </div>
         <div class="grid">
           ${PILLAR_DEFS.map((def) => {
@@ -1046,16 +1117,16 @@ export class C2paPillars extends LitElement {
                 role="button"
                 tabindex="0"
                 aria-expanded="${open ? 'true' : 'false'}"
-                title="What does this mean?"
+                title="${t('panel.pillars.whatMeans')}"
                 @click="${() => { this.togglePillar(def.key) }}"
                 @keydown="${(e: KeyboardEvent) => {
                   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.togglePillar(def.key) }
                 }}"
               >
                 ${def.icon}
-                <span class="l"><span class="glyph">${glyph(st)}</span> ${def.label}</span>
-                <span class="s">${def.key === 'trustmark' ? watermarkTileLabel(this.video) : def.sub}</span>
-                ${st === 'declared' ? html`<span class="badge">declared · unverified</span>` : nothing}
+                <span class="l"><span class="glyph">${glyph(st)}</span> ${t(def.label)}</span>
+                <span class="s">${def.key === 'trustmark' ? watermarkTileLabel(this.video) : def.sub != null ? t(def.sub) : 'C2PA + RFC 3161'}</span>
+                ${st === 'declared' ? html`<span class="badge">${t('panel.pillars.declared')}</span>` : nothing}
                 <span class="more-dot" aria-hidden="true">${open ? '▴' : '▾'}</span>
               </div>
             `
@@ -1068,41 +1139,41 @@ export class C2paPillars extends LitElement {
           const needsOptIn = def.needsConsent === true && !this.probeEnabled
           return html`
             <div class="detail ${needsOptIn ? 'consent' : ''}">
-              <p>${def.detail}</p>
+              <p>${t(def.detail)}</p>
               ${def.key === 'manifestStore' && this.pillars?.manifestStore === 'verified'
                 ? html`<p class="confirmed-by">${(this.pillars.confirmedBy ?? []).length > 0
-                    ? `Registered with: ${this.pillars.confirmedBy.join(', ')}.`
-                    : 'Confirmed by image fingerprint in the SanMarcSoft Manifest Store.'}</p>`
+                    ? t('panel.pillars.registeredWith', { registries: this.pillars.confirmedBy.join(', ') })
+                    : t('panel.pillars.confirmedByFingerprint')}</p>`
                 : nothing}
               ${def.key === 'manifestStore' && this.pillars?.registryRecord != null
-                ? html`<p class="confirmed-by">Registry record: signed by ${this.pillars.registryRecord.signerCn ?? 'an unnamed signer'}${this.pillars.registryRecord.signedAt != null ? ` on ${this.pillars.registryRecord.signedAt.slice(0, 10)}` : ''}. ${this.pillars.registryRecord.sameFile === true
-                    ? 'This file is the registered original.'
+                ? html`<p class="confirmed-by">${registryRecordLine(this.pillars.registryRecord)} ${this.pillars.registryRecord.sameFile === true
+                    ? t('panel.pillars.sameFile')
                     : this.pillars.registryRecord.sameFile === false
-                      ? 'This file DIFFERS from the registered original: it has been changed or re-saved since it was signed.'
-                      : 'The registry holds no file hash to compare.'}</p>`
+                      ? t('panel.pillars.differentFile')
+                      : t('panel.pillars.noHash')}</p>`
                 : nothing}
               ${def.needsConsent === true
                 ? (needsOptIn
                     ? html`
                       <button class="opt-in" @click="${(e: Event) => { e.stopPropagation(); this.enableProbe() }}">
-                        Turn on the online check
+                        ${t('panel.pillars.optIn')}
                       </button>
-                      <span class="opt-in-note">Applies from now on. This image is not re-checked, so nothing is sent for it.</span>`
-                    : html`<span class="opt-in-note">On. Turn it off again in the extension's Options tab.</span>`)
+                      <span class="opt-in-note">${t('panel.pillars.optInNote')}</span>`
+                    : html`<span class="opt-in-note">${t('panel.pillars.optedIn')}</span>`)
                 : nothing}
             </div>
           `
         })()}
         ${!this.signerTrusted && claimsDurability(p)
-          ? html`<p class="note warn">⚠ Signer is not in a trust list — these durability features are self-asserted by the signer, not independently verified.</p>`
+          ? html`<p class="note warn">${t('panel.pillars.selfAsserted')}</p>`
           : nothing}
         ${p.manifestStore === 'declared' && this.probeEnabled
-          ? html`<p class="note">Cloud recovery is declared in the manifest but the registration was not confirmed — the store had no match, or it could not be reached.</p>`
+          ? html`<p class="note">${t('panel.pillars.notConfirmed')}</p>`
           : nothing}
         ${!p.durable
           ? html`<p class="note">${p.embedOnly
-              ? 'Embed-only credential — the signature is valid, but with no durable binding it is lost if the file is re-encoded or stripped.'
-              : 'Not all durability pillars are present.'}</p>`
+              ? t('panel.pillars.embedOnly')
+              : t('panel.pillars.notAll')}</p>`
           : nothing}
       </div>
     `
@@ -1114,6 +1185,8 @@ export class C2paCollapsible extends LitElement {
   @property({ type: Boolean }) open = false
 
   static openCollapsible: C2paCollapsible | null = null
+
+  private readonly _locale = new LocaleController(this)
 
   static styles = [
     sharedStyles,
@@ -1170,11 +1243,11 @@ export class C2paCollapsible extends LitElement {
     return html`
       <div class="collapsible-container">
         <div class="collapsible-header" @click="${this.toggle}">
-          <span class="section-title"><slot name="header">Default Header</slot></span>
+          <span class="section-title"><slot name="header">${t('panel.collapsible.header')}</slot></span>
           ${this.open ? this.renderIcon('open') : this.renderIcon('closed')}
         </div>
         <div class="collapsible-content ${this.open ? 'open' : ''}">
-          <slot name="content">Default Content</slot>
+          <slot name="content">${t('panel.collapsible.content')}</slot>
         </div>
       </div>
     `
@@ -1195,6 +1268,8 @@ export class C2paCollapsible extends LitElement {
 @customElement('c2pa-grid-display')
 export class C2paGridDisplay extends LitElement {
   @property({ type: Array }) items: IconTextItem[] = []
+
+  private readonly _locale = new LocaleController(this)
 
   static styles = [
     sharedStyles,
@@ -1222,7 +1297,7 @@ export class C2paGridDisplay extends LitElement {
       <div class="grid-container">
         ${this.items.map((item, index) => html`
           <div class="icon" style="grid-row: ${index + 1};">
-            ${item.icon != null ? html`<img src="${item.icon}" alt="Icon">` : ''}
+            ${item.icon != null ? html`<img src="${item.icon}" alt="${t('panel.grid.iconAlt')}">` : ''}
           </div>
           <div class="text-block" style="grid-row: ${index + 1};">
             ${item.text.map(line => html`<div class="text-line">${line}</div>`)}
@@ -1250,13 +1325,13 @@ function signatureItems (signature: { issuer: string }): IconTextItem[] {
   if (signature == null) {
     return [{
       icon: unknownSvg,
-      text: ['None']
+      text: [t('panel.grid.none')]
     }]
   }
   return [{
     icon: signSvg,
     text: [
-      signature.issuer ?? 'unknown'
+      signature.issuer ?? t('panel.unknown')
     ]
   }]
 }
@@ -1265,7 +1340,7 @@ function ingredientItems (ingredients: ExtensionC2paIngredient[] | undefined): I
   if (ingredients == null || ingredients.length === 0) {
     return [{
       icon: unknownSvg,
-      text: ['None']
+      text: [t('panel.grid.none')]
     }]
   }
   return ingredients.map((ingredient) => {
@@ -1283,7 +1358,7 @@ function activityItems (activities: Activity[] | undefined): IconTextItem[] {
   if (activities == null || activities.length === 0) {
     return [{
       icon: unknownSvg,
-      text: ['None']
+      text: [t('panel.grid.none')]
     }]
   }
   return activities.map((activity) => {
@@ -1292,4 +1367,21 @@ function activityItems (activities: Activity[] | undefined): IconTextItem[] {
       text: [activity.description]
     }
   })
+}
+
+/** "Image", "Video", "Audio" in the reader's language; any other type is shown as named, capitalised. */
+function mediaTypeLabel (kind: string): string {
+  if (kind === 'image') return t('panel.media.image')
+  if (kind === 'video') return t('panel.media.video')
+  if (kind === 'audio') return t('panel.media.audio')
+  return kind.charAt(0).toUpperCase() + kind.slice(1)
+}
+
+/** "Registry record: signed by X on DATE." as one sentence per case, for word order in other languages. */
+function registryRecordLine (r: { signerCn?: string | null, signedAt?: string | null }): string {
+  const date = r.signedAt != null ? r.signedAt.slice(0, 10) : null
+  if (r.signerCn != null) {
+    return date != null ? t('panel.pillars.record.dated', { signer: r.signerCn, date }) : t('panel.pillars.record', { signer: r.signerCn })
+  }
+  return date != null ? t('panel.pillars.recordUnnamed.dated', { date }) : t('panel.pillars.recordUnnamed')
 }

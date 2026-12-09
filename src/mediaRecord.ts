@@ -9,7 +9,14 @@ import { type CrIcon } from './icon'
 
 export type MediaElement = (HTMLImageElement | HTMLVideoElement | HTMLAudioElement)
 
-const SOURCES_TO_IGNORE = ['chrome-extension:', 'moz-extension:', 'blob:', 'data:']
+// The extension's own pages and images, on every engine (Safari's scheme, #168),
+// plus inline sources that have no file to fetch.
+const SOURCES_TO_IGNORE = ['chrome-extension:', 'moz-extension:', 'safari-web-extension:', 'blob:', 'data:']
+
+/** Whether a media source is one the extension never scans. */
+export function isIgnoredSource (src: string): boolean {
+  return SOURCES_TO_IGNORE.some((source) => src.startsWith(source))
+}
 
 type MediaStateTypes = 'image' | 'video' | 'audio' | 'none'
 
@@ -133,7 +140,7 @@ export class MediaRecord {
   public static isMediaElement (element: Node): element is MediaElement {
     if (!(element instanceof HTMLElement)) return false
     // We ignore media elements from this extension
-    if (SOURCES_TO_IGNORE.some(source => (MediaRecord.getSrc(element as MediaElement) ?? '').startsWith(source))) {
+    if (isIgnoredSource(MediaRecord.getSrc(element as MediaElement) ?? '')) {
       return false
     }
     return MediaRecord.MEDIA_ELEMENT_NODE_TYPES.includes(element.nodeName)

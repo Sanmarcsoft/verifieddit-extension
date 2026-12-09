@@ -53,6 +53,9 @@ function step (msg) {
 // ── 1. Build ────────────────────────────────────────────────────────────────
 if (!process.argv.includes('--skip-build')) {
   step('Building (production, auto-scan off)')
+  // Clean first: rollup does not empty dist/, so chunks from an earlier build
+  // (an e2e build, say) would otherwise ride along in the store package.
+  sh('bun run clean')
   sh('bun run build')
 } else {
   console.log('── Skipping build (--skip-build)')
@@ -64,20 +67,43 @@ if (!fs.existsSync(distDir)) fail(`${distDir} does not exist — build first.`)
 // first line and never ran; see scripts/check-bundle-globals.mjs.
 sh(`node scripts/check-bundle-globals.mjs "${distDir}"`)
 
+// A release must carry every value the build inlines to switch a feature on.
+// 1.4.1 to 1.7.1 shipped without the telemetry relay URL (#225); see
+// scripts/check-release-bundle.mjs. It is run again on the finished zip below.
+sh(`node scripts/check-release-bundle.mjs "${distDir}"`)
+
 // ── 2. Manifest assertions ──────────────────────────────────────────────────
 step('Verifying Gecko manifest')
 const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'))
 const gecko = manifest.browser_specific_settings?.gecko
+// The name is a __MSG_...__ reference into _locales (one per language), so the
+// limit is checked on what each language actually says, not on the reference.
+const localesDir = path.join(distDir, '_locales')
+const locales = fs.existsSync(localesDir) ? fs.readdirSync(localesDir) : []
+const resolveMsg = (value, locale) => {
+  const m = /^__MSG_(\w+)__$/.exec(value ?? '')
+  if (m == null) return value
+  const file = path.join(localesDir, locale, 'messages.json')
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8'))[m[1]]?.message : undefined
+}
+const namesByLocale = (locales.length > 0 ? locales : ['en']).map((l) => [l, resolveMsg(manifest.name, l)])
+const displayName = resolveMsg(manifest.name, manifest.default_locale ?? 'en')
 
 const checks = [
   ['manifest_version is 3', manifest.manifest_version === 3],
-  ['name is within AMO\'s 45-char limit', typeof manifest.name === 'string' && manifest.name.length <= 45],
+  ['name is within AMO\'s 45-char limit in every language', namesByLocale.every(([, n]) => typeof n === 'string' && n.length <= 45)],
   ['gecko.id is set', typeof gecko?.id === 'string' && gecko.id.length > 0],
   ['gecko.strict_min_version is set', typeof gecko?.strict_min_version === 'string'],
   // background.type:module needs FF >= 112 and storage.session needs FF >= 115,
   // so anything below 115 makes the linter (rightly) flag incompatible APIs.
   ['strict_min_version >= 115', parseFloat(gecko?.strict_min_version ?? '0') >= 115],
   ['data_collection_permissions declared', gecko?.data_collection_permissions !== undefined],
+  // Firefox for Android (#167). Without gecko_android, AMO does not offer the
+  // add-on on Android. 142 is the highest Android floor among the features the
+  // manifest uses (MDN browser-compat-data: data_collection_permissions 142,
+  // storage.session 115, gecko_android 113, background.type 112, MV3 109).
+  // test/firefoxAndroid.test.ts derives the same number row by row.
+  ['gecko_android.strict_min_version >= 142', parseFloat(manifest.browser_specific_settings?.gecko_android?.strict_min_version ?? '0') >= 142],
   ['background uses scripts, not service_worker', Array.isArray(manifest.background?.scripts) && manifest.background.service_worker === undefined],
   ['no chrome-only offscreen permission', !(manifest.permissions ?? []).includes('offscreen')]
 ]
@@ -109,7 +135,7 @@ if (!offscreenFree) bad = true
 
 if (bad) fail('Gecko manifest verification failed.')
 
-console.log(`\n  name    : ${manifest.name} (${manifest.name.length} chars)`)
+console.log(`\n  name    : ${displayName} (${displayName?.length ?? 0} chars)`)
 console.log(`  version : ${manifest.version}`)
 console.log(`  id      : ${gecko.id}`)
 console.log(`  min FF  : ${gecko.strict_min_version}`)
@@ -155,6 +181,7 @@ const sourceZip = path.join(releasesDir, `verifieddit-firefox-${version}-source.
 for (const f of [addonZip, sourceZip]) if (fs.existsSync(f)) fs.unlinkSync(f)
 
 sh(`bunx --bun web-ext build --source-dir "${distDir}" --artifacts-dir "${releasesDir}" --filename "verifieddit-firefox-${version}.zip" --overwrite-dest`)
+sh(`node scripts/check-release-bundle.mjs "${addonZip}"`)
 
 /*
  * Source archive. src/build-info.ts and public/c2pa-web.worker.js are generated
