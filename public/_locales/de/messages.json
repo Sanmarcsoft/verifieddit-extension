@@ -1,0 +1,18 @@
+{
+  "extName": {
+    "message": "Verifieddit - Prüfung von C2PA Content Credentials",
+    "description": "The extension's name in the Chrome Web Store and the browser's extension list."
+  },
+  "extNameFirefox": {
+    "message": "Verifieddit: C2PA Content Credentials prüfen",
+    "description": "The add-on's name on addons.mozilla.org, which uses a colon where Chrome's name uses a hyphen."
+  },
+  "extShortName": {
+    "message": "Verifieddit",
+    "description": "Short name, where space is tight. A product name: keep it as it is."
+  },
+  "extDescription": {
+    "message": "Echtheit mit C2PA Content Credentials prüfen: wer eine Datei signiert hat, ob sie verändert wurde, ob KI-Ursprung angegeben ist.",
+    "description": "Store and extension-list description. Chrome refuses more than 132 characters."
+  }
+}

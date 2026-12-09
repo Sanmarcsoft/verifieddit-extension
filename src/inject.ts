@@ -7,17 +7,18 @@ import { type C2paError, type C2paResult } from './c2pa'
 // Value import: must come from the side-effect-free wire module, or the whole
 // WASM engine is inlined into every page this content script runs on.
 import { isC2paErrorWire, fromC2paErrorWire } from './c2paWire'
-import { noLabelNote, uncheckedContentsTitle, CONTENTS_NOT_CHECKED, type RecoveredCredential } from './recovered'
+import { noLabelNote, type RecoveredCredential } from './recovered'
+import { t } from './i18n'
 import { withDurable, recoveredStatus } from './badgeArt'
-import { type ProvenanceGraph } from './provenanceTypes.js'
 import { type MediaElement } from './content'
 import { CrIcon } from './icon'
 import { checkTrustListInclusion, loadTrustLists } from './trustlist'
-import { buildExpiryEvidence, classifyExpiry, expiryDegradesTo } from './signatureValidity'
-import { type MediaRecord, type MediaVerdict } from './mediaRecord'
-import { isFatalValidationCode } from './verdict'
-import { REVOKED_CODE } from './revocation'
+import { type MediaRecord } from './mediaRecord'
+// The popup builds the same entries for a pasted link (#169), so they live in a
+// module without side effects that both can import.
+import { getC2PAStatus, badgeTitleInstead, credentialsEntry, verdictEntry, entryFromResult, type MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD } from './validationEntry'
 import * as VisibilityMonitor from './visible'
+import { autoMayReplace, claimForRequest } from './requestedVerdict'
 import { MediaMonitor } from './mediaMonitor' // requires treeshake: { moduleSideEffects: [path.resolve('src/mediaMonitor.ts')] }, in rollup.config.js
 import {
   MSG_CHILD_REQUEST, MSG_FRAME_CLICK, MSG_GET_CONTAINER_OFFSET, MSG_PARENT_RESPONSE,
@@ -25,6 +26,8 @@ import {
   type VALIDATION_STATUS, MSG_FORWARD_TO_CONTENT, MSG_C2PA_RESULT_FROM_CONTEXT, MSG_GET_ID,
   MSG_VALIDATE_URL, MSG_RESPONSE_C2PA_SUMMARY
 } from './constants'
+
+export type { IngredientSummary, ValidationEntryKind, C2paEntryDetails, MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD } from './validationEntry'
 
 export interface Rect {
   x: number
@@ -188,6 +191,8 @@ async function handleValidationResult (mediaElement: MediaElement, c2paResult: C
     // same 'no-credentials' badge.
     if (name === 'No Manifest') {
       const requested = origin === 'requested'
+      // An auto-scan that finishes after a right-click Verify must not take its badge away.
+      if (!requested && !autoMayReplace(mediaRecord.state.verdict, url)) return
       mediaRecord.state.verdict = { kind: 'no-credentials', url, detail: null, requested }
       if (requested) {
         // Create (or update) an icon in the 'no-credentials' state so the
@@ -196,14 +201,15 @@ async function handleValidationResult (mediaElement: MediaElement, c2paResult: C
         // A registered credential for a stripped image changes what we say,
         // not the badge: the file in hand still carries nothing verifiable.
         const recovered = (failure as { recovered?: RecoveredCredential | null }).recovered
-        ensureNoCredentialsIcon(mediaRecord, url, noLabelNote({ recovered, checked: (failure as { recoveryChecked?: boolean }).recoveryChecked === true, detail: (failure as { recoveryDetail?: string }).recoveryDetail, medium: (failure as { recoveryMedium?: 'video' }).recoveryMedium }), recovered != null ? recoveredStatus(recovered.aiGenerated) : 'no-credentials')
+        // A function, not a string, so the note is worded in the language in use when it is shown.
+        ensureNoCredentialsIcon(mediaRecord, url, () => noLabelNote({ recovered, checked: (failure as { recoveryChecked?: boolean }).recoveryChecked === true, detail: (failure as { recoveryDetail?: string }).recoveryDetail, medium: (failure as { recoveryMedium?: 'video' }).recoveryMedium }), recovered != null ? recoveredStatus(recovered.aiGenerated) : 'no-credentials')
       } else {
         // Assigning null runs CrIcon.remove() via the setter; this also
         // clears the neutral scanning badge auto-scan put there first.
         mediaRecord.icon = null
       }
     } else {
-      const detail = failure.message ?? 'unknown error'
+      const detail = failure.message ?? t('error.unknown')
       mediaRecord.state.verdict = { kind: 'unavailable', url, detail }
       ensureVerificationFailedIcon(mediaRecord, url, detail)
     }
@@ -216,16 +222,13 @@ async function handleValidationResult (mediaElement: MediaElement, c2paResult: C
   setIcon(mediaRecord)
 }
 
-const NO_CREDENTIALS_NOTE = `No embedded content credentials were found for this image. ` +
-  `The file has no C2PA manifest, so nothing cryptographic can be verified locally.`
+const noCredentialsNote = (): string => t('recovered.noLabel.image')
 
 function unavailableNote (detail: string): string {
-  return `Verification could not be completed for this image, so its ` +
-    `Content Credentials are unknown. This is NOT a finding that the file is ` +
-    `unsigned — the check itself failed. Details: ${detail}`
+  return t('inject.unavailable', { detail })
 }
 
-function ensureNoCredentialsIcon (mediaRecord: MediaRecord, url: string, note: string = NO_CREDENTIALS_NOTE, status: 'no-credentials' | 'stripped' | 'stripped-ai' | 'stripped-unknown' = 'no-credentials'): void {
+function ensureNoCredentialsIcon (mediaRecord: MediaRecord, url: string, note: () => string = noCredentialsNote, status: 'no-credentials' | 'stripped' | 'stripped-ai' | 'stripped-unknown' = 'no-credentials'): void {
   // The click handler is re-bound on the existing-icon path too. Auto-scan
   // creates a neutral 'img' badge first and wires it to open the C2PA overlay;
   // upgrading only the artwork left that stale handler in place, so a faded
@@ -234,31 +237,31 @@ function ensureNoCredentialsIcon (mediaRecord: MediaRecord, url: string, note: s
   if (mediaRecord.icon != null) {
     mediaRecord.icon.status = status
     mediaRecord.icon.setMetadataLink(url)
-    mediaRecord.icon.onClick = () => { showNoCredentialsToast(note, url) }
+    mediaRecord.icon.onClick = () => { showNoCredentialsToast(note(), url) }
     mediaRecord.icon.show()
     return
   }
   mediaRecord.onReady = (mr: MediaRecord): void => {
     mr.icon = new CrIcon(mr.element, status)
     mr.icon.setMetadataLink(url)
-    mr.icon.onClick = () => { showNoCredentialsToast(note, url) }
+    mr.icon.onClick = () => { showNoCredentialsToast(note(), url) }
   }
 }
 
 function ensureVerificationFailedIcon (mediaRecord: MediaRecord, url: string, detail: string): void {
-  const note = unavailableNote(detail)
+  const note = (): string => unavailableNote(detail)
 
   if (mediaRecord.icon != null) {
     mediaRecord.icon.status = 'unavailable'
     mediaRecord.icon.setMetadataLink(url)
-    mediaRecord.icon.onClick = () => { showNoCredentialsToast(note, url) }
+    mediaRecord.icon.onClick = () => { showNoCredentialsToast(note(), url) }
     mediaRecord.icon.show()
     return
   }
   mediaRecord.onReady = (mr: MediaRecord): void => {
     mr.icon = new CrIcon(mr.element, 'unavailable')
     mr.icon.setMetadataLink(url)
-    mr.icon.onClick = () => { showNoCredentialsToast(note, url) }
+    mr.icon.onClick = () => { showNoCredentialsToast(note(), url) }
   }
 }
 
@@ -346,79 +349,6 @@ document.addEventListener('click', (event) => {
   sendToContent({ action: MSG_FRAME_CLICK, data: null })
 })
 
-export interface IngredientSummary {
-  title: string
-  format: string
-  thumbnail: string | null
-  parentManifest: string
-}
-
-/**
- * What the extension concluded about one piece of media.
- *
- * `credentials` — a manifest was read; the signature detail is populated.
- * `no-credentials` — the file was fetched and parsed and carries no manifest.
- * `unavailable` — the check itself did not complete, so nothing is known.
- *
- * The last two used to have no representation at all: the popup was sent only
- * entries whose validation had succeeded, so every other outcome vanished.
- */
-export type ValidationEntryKind = 'credentials' | 'no-credentials' | 'unavailable'
-
-/** rc9 (#59) — detail fields rendered inside the expandable Validation row. */
-export interface C2paEntryDetails {
-  signer: string
-  trustListName: string | null
-  trustListEntity: string | null
-  isAIDetected: boolean
-  manifestCount: number
-  activeManifest: string
-  certIssuer: string | null
-  certSubject: string | null
-  hasTSA: boolean
-  validationErrors: string[]
-  ingredients: IngredientSummary[]
-  /**
-   * The full provenance graph, so the popup can draw the same diagram the
-   * overlay draws. Previously the popup received only the flattened
-   * `ingredients` list, which is why the Validation tab could never show a
-   * diagram: the data simply never crossed the message boundary.
-   *
-   * Null when the graph could not be built — the popup falls back to the
-   * ingredient tree, exactly as the overlay falls back to its grid.
-   */
-  provenanceGraph: ProvenanceGraph | null
-}
-
-export interface MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD {
-  kind: ValidationEntryKind
-  name: string
-  status: VALIDATION_STATUS
-  thumbnail: string | null
-  // Original image URL, used to populate each popup row's data-url and the
-  // "Inspect on Verifieddit" deep link.
-  url: string
-  /** Why the check produced no credentials. Null for a successful read. */
-  detail: string | null
-  /** Populated iff `kind === 'credentials'`. */
-  credentials: C2paEntryDetails | null
-}
-
-/**
- * A short display name for a media URL. Signed assets carry a filename in the
- * manifest; unsigned ones do not, so derive one rather than showing the user a
- * 300-character CDN URL in the list.
- */
-function filenameFromUrl (url: string): string {
-  try {
-    const path = new URL(url, document.baseURI).pathname
-    const last = path.split('/').filter((s) => s !== '').pop()
-    return last != null && last !== '' ? last : url
-  } catch {
-    return url
-  }
-}
-
 async function updateTrustLists (): Promise<void> {
   await loadTrustLists()
   for (const mediaRecord of MediaMonitor.all) {
@@ -426,81 +356,6 @@ async function updateTrustLists (): Promise<void> {
     mediaRecord.state.c2pa.trustList = await checkTrustListInclusion(mediaRecord.state.c2pa.certChain)
     setIcon(mediaRecord)
   }
-}
-
-// A validation_status code is a real INTEGRITY failure (→ red 'error' badge)
-// unless it is merely a trust/expiry signal. signingCredential.untrusted means
-// the signer is not in the trust list (surfaced as the amber 'warning' state);
-// .expired is a cert-validity signal. Neither means the content was altered, so
-// neither should turn the badge red. One definition, in verdict.ts (#209: the
-// copy that lived here had drifted and missed outsideValidity and OCSP).
-function hasFatalValidation (codes: string[] | undefined | null): boolean {
-  return (codes ?? []).some(isFatalValidationCode)
-}
-
-function getC2PAStatus(c2pa: C2paResult): VALIDATION_STATUS {
-
-  // Recovered from a registry (#184): these credentials describe the registered
-  // original, not this copy, so the badge is the recovery badge, coloured by
-  // what the original says, never a verdict on the file in hand.
-  if (c2pa.recoveredFrom != null) {
-    return recoveredStatus(c2pa.aiGeneration !== 'none') as VALIDATION_STATUS
-  }
-
-  // The credential was read on its own and the contents were not checked (a
-  // large file nobody asked to download, #197). That is not a full pass, so it
-  // never earns the green or the AI badge: amber, with the reason in the tooltip.
-  if (c2pa.contentsCheck?.state === 'not-checked' && !hasFatalValidation(c2pa.manifestStore.validationStatus)) {
-    return 'warning'
-  }
-
-  // AI status comes from what the asset DECLARES about its own content (the
-  // IPTC digitalSourceType in its c2pa.actions assertion), not from which
-  // trust list its signer matched. Matching on the "AI trust list" labelled
-  // any file signed under Microsoft's CA as AI-generated, photographs
-  // included, and missed genuine AI output from every other vendor.
-  // A revoked signing certificate is its own verdict (#209): the file may be
-  // exactly as signed, so "changed after signing" would be false.
-  if ((c2pa.manifestStore.validationStatus ?? []).includes(REVOKED_CODE)) {
-    return 'revoked'
-  }
-
-  if (c2pa.aiGeneration !== 'none') {
-    if (hasFatalValidation(c2pa.manifestStore.validationStatus)) {
-      return 'ai-error';
-    }
-    return 'ai-success';
-  }
-
-  // make sure we have a manifest store and validation result
-  if (!c2pa.manifestStore.validationStatus) {
-    return 'error'; // Should not happen if manifestStore exists
-  }
-  // if there are genuine integrity failures, return the error status. Untrusted/
-  // expired signers are NOT failures — they fall through to the trust-list check
-  // below and surface as the amber 'warning' state.
-  if (hasFatalValidation(c2pa.manifestStore.validationStatus)) {
-    return 'error';
-  }
-  // if there is no trust list, return the warning status
-  if (c2pa.trustList == null) {
-    return 'warning';
-  }
-  // An expired signing certificate is a question about time, never about
-  // integrity, so it can cost the badge its green but must never earn it red.
-  // This branch used to `return 'error'`, which was invisible until #160 added
-  // the CAI known-certificate anchors in v1.2.4: the CBC/Radio-Canada press
-  // photograph's Truepic signer started matching a trust list, so it passed the
-  // `trustList == null` return above, reached here, and a real, intact,
-  // correctly-signed news photograph was badged as if its pixels had been
-  // altered. `expiryDegradesTo` caps this path at 'warning' by construction.
-  // The decision itself lives in src/signatureValidity.ts, under test.
-  const expiry = classifyExpiry(buildExpiryEvidence(
-    c2pa.certChain,
-    c2pa.tstTokens,
-    c2pa.tsaTrustList != null
-  ))
-  return expiryDegradesTo(expiry);
 }
 
 /**
@@ -536,73 +391,6 @@ const POPUP_SCAN_CONCURRENCY = 4
  * relists what was already found instead of refetching the page.
  */
 const _popupScanCache = new Map<string, MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD>()
-
-function credentialsEntry (c2pa: C2paResult): MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD {
-  const activeManifest = c2pa.manifestStore.manifests[c2pa.manifestStore.activeManifest as unknown as keyof typeof c2pa.manifestStore.manifests]
-  const certChain = c2pa.certChain ?? []
-  const signingCert = certChain[0]
-  const manifestArr = Object.values(c2pa.manifestStore.manifests ?? {}) as Array<{ title?: string, ingredients: Array<{ title: string, format: string, thumbnail: { data: string, type: string } }> }>
-  const ingredients: IngredientSummary[] = []
-  for (const m of manifestArr) {
-    for (const ing of m.ingredients ?? []) {
-      ingredients.push({
-        title: ing.title ?? '(untitled)',
-        format: ing.format ?? '',
-        thumbnail: (ing.thumbnail?.data !== '' ? ing.thumbnail?.data : null) ?? null,
-        parentManifest: m.title ?? '(unnamed manifest)'
-      })
-    }
-  }
-  return {
-    kind: 'credentials',
-    name: c2pa.source.filename,
-    status: getC2PAStatus(c2pa),
-    thumbnail: c2pa.source.thumbnail.data,
-    url: c2pa.url,
-    // The popup's word for the amber status is "Untrusted", which is wrong for
-    // a file that is amber because its contents were not checked.
-    detail: c2pa.contentsCheck?.state === 'not-checked' ? CONTENTS_NOT_CHECKED : null,
-    credentials: {
-      signer: (activeManifest as unknown as { signatureInfo?: { issuer?: string } })?.signatureInfo?.issuer ?? signingCert?.subject?.CN ?? '(unknown signer)',
-      trustListName: c2pa.trustList?.tlInfo.name ?? null,
-      trustListEntity: c2pa.trustList?.entity?.name ?? null,
-      isAIDetected: c2pa.aiGeneration !== 'none',
-      manifestCount: manifestArr.length,
-      activeManifest: (activeManifest as unknown as { title?: string })?.title ?? '(unnamed)',
-      certIssuer: signingCert?.issuer?.CN ?? null,
-      certSubject: signingCert?.subject?.CN ?? null,
-      hasTSA: c2pa.tstTokens != null && c2pa.tstTokens.length > 0,
-      validationErrors: c2pa.manifestStore.validationStatus ?? [],
-      ingredients,
-      provenanceGraph: c2pa.provenanceGraph ?? null
-    }
-  }
-}
-
-function verdictEntry (verdict: MediaVerdict): MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD {
-  return {
-    kind: verdict.kind,
-    name: filenameFromUrl(verdict.url),
-    // 'unavailable' is deliberately NOT 'no-credentials'. We could not look, so
-    // we must not report the file as unsigned.
-    status: verdict.kind === 'no-credentials' ? 'no-credentials' : 'error',
-    thumbnail: verdict.url,
-    url: verdict.url,
-    detail: verdict.detail,
-    credentials: null
-  }
-}
-
-function entryFromResult (url: string, result: C2paResult | C2paError): MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD {
-  if (result instanceof Error || result.manifestStore == null) {
-    const failure = result as C2paError
-    const failureUrl = failure.url ?? url
-    return failure.name === 'No Manifest'
-      ? verdictEntry({ kind: 'no-credentials', url: failureUrl, detail: null })
-      : verdictEntry({ kind: 'unavailable', url: failureUrl, detail: failure.message ?? 'unknown error' })
-  }
-  return credentialsEntry(result)
-}
 
 /**
  * Media on this page the popup has not already been told about.
@@ -803,7 +591,9 @@ async function handleContextMenuVerdict (data: { url?: string, frame?: number, c
     ? fromC2paErrorWire(data.c2paResult)
     : data.c2paResult as C2paResult | C2paError
 
-  MediaMonitor.add(target)
+  // Claim the record before the viewport observer first sees it, or its first-sight
+  // auto-scan replaces this verdict and the user has to ask twice (#642).
+  claimForRequest(MediaMonitor.add(target).state)
   // Right-click Verify: the user asked, so "nothing found" earns a badge.
   await handleValidationResult(target, result, 'requested')
 }
@@ -873,7 +663,7 @@ function showExtensionReloadToast (): void {
       'box-shadow:0 4px 12px rgba(0,0,0,0.25)',
       'max-width:320px'
     ].map(s => `${s} !important`).join(';')
-    toast.textContent = 'Verifieddit was reloaded — refresh this tab to restore C2PA validation.'
+    toast.textContent = t('inject.reloaded')
     document.body.appendChild(toast)
     _toastEl = toast
   } catch {
@@ -972,7 +762,7 @@ function restoreIcon (mediaRecord: MediaRecord): void {
     // #169: only a requested check wears the no-credentials badge.
     if (verdict.requested === true) ensureNoCredentialsIcon(mediaRecord, verdict.url)
   } else if (verdict.kind === 'unavailable') {
-    ensureVerificationFailedIcon(mediaRecord, verdict.url, verdict.detail ?? 'unknown error')
+    ensureVerificationFailedIcon(mediaRecord, verdict.url, verdict.detail ?? t('error.unknown'))
   }
 }
 
@@ -1011,7 +801,7 @@ function evaluateOnFirstSight (mediaRecord: MediaRecord): void {
           // Create icon with a default status if it doesn't exist
           if (mediaRecord.icon === null) {
              mediaRecord.icon = new CrIcon(mediaRecord.element, 'img'); // Use 'img' as default status
-             mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa?.contentsCheck?.state === 'not-checked' ? uncheckedContentsTitle() : undefined);
+             mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa != null ? badgeTitleInstead(mediaRecord.state.c2pa) : undefined);
              mediaRecord.icon.onClick = async () => {
                const offsets = await getOffsets(mediaRecord.element);
                if (mediaRecord.state.c2pa) {
@@ -1094,7 +884,7 @@ function setIcon (mediaRecord: MediaRecord): void {
     mediaRecord.onReady = (mediaRecord) => {
       // Use the C2PA status directly for the icon status
       mediaRecord.icon = new CrIcon(mediaRecord.element, c2paStatus as VALIDATION_STATUS)
-      mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa?.contentsCheck?.state === 'not-checked' ? uncheckedContentsTitle() : undefined) // Set the metadata link
+      mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa != null ? badgeTitleInstead(mediaRecord.state.c2pa) : undefined) // Set the metadata link
       mediaRecord.icon.onClick = async () => {
         const offsets = await getOffsets(mediaRecord.element)
         if (mediaRecord.state.c2pa) {
@@ -1107,7 +897,7 @@ function setIcon (mediaRecord: MediaRecord): void {
 
   // Icon already exists (created in onEnterViewport or previously here), update its status
   mediaRecord.icon.status = c2paStatus as VALIDATION_STATUS;
-  mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa?.contentsCheck?.state === 'not-checked' ? uncheckedContentsTitle() : undefined); // Update the metadata link
+  mediaRecord.icon.setMetadataLink(mediaRecord.src, mediaRecord.state.c2pa != null ? badgeTitleInstead(mediaRecord.state.c2pa) : undefined); // Update the metadata link
   // Re-bind the click: this icon may have been created as a "no label" badge,
   // whose click shows a note. Left alone, a badge upgraded to real credentials
   // kept showing that note instead of opening the panel.

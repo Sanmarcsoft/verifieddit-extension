@@ -7,7 +7,14 @@
  *
  * Add a new object at the top of RELEASE_NOTES for every shipped version.
  * Newest first; popup.ts renders the first entry expanded by default.
+ *
+ * Only the newest entry is translated: its words are getters over the i18n
+ * dictionary, so they follow the reader's language. Older entries stay in
+ * English, and the popup says so in one translated line above them. When a
+ * new version ships, move its words into en.ts the same way and turn the
+ * previous entry back into plain English strings.
  */
+import { t } from './i18n'
 
 export interface ReleaseFix {
   title: string
@@ -28,21 +35,136 @@ export interface ReleaseEntry {
 
 export const DEMO_URL = 'https://www.verifieddit.com/demo'
 
+/**
+ * How many entries at the top read from the dictionary. The popup puts its
+ * "older notes are in English" line before the first one that does not. Raise
+ * this with every new entry, which is always translated.
+ */
+export const TRANSLATED_RELEASES = 7
+
 export const RELEASE_NOTES: readonly ReleaseEntry[] = [
+  {
+    tag: 'v1.7.2',
+    date: '2026-12-09',
+    get summary () { return t('release.v172.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v172.fix1.title') },
+        get howToVerify () { return t('release.v172.fix1.verify') }
+      }
+    ]
+  },
+  {
+    tag: 'v1.7.1',
+    date: '2026-11-26',
+    get summary () { return t('release.v171.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v171.fix1.title') },
+        get howToVerify () { return t('release.v171.fix1.verify') }
+      },
+      {
+        get title () { return t('release.v171.fix2.title') },
+        get howToVerify () { return t('release.v171.fix2.verify') }
+      }
+    ]
+  },
+  {
+    tag: 'v1.7.0',
+    date: '2026-11-13',
+    get summary () { return t('release.v170.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v170.fix1.title') },
+        get howToVerify () { return t('release.v170.fix1.verify') }
+      },
+      {
+        get title () { return t('release.v170.fix2.title') },
+        get howToVerify () { return t('release.v170.fix2.verify') }
+      },
+      {
+        get title () { return t('release.v170.fix3.title') },
+        get howToVerify () { return t('release.v170.fix3.verify') }
+      },
+      {
+        get title () { return t('release.v170.fix4.title') },
+        get howToVerify () { return t('release.v170.fix4.verify') }
+      },
+      {
+        get title () { return t('release.v170.fix5.title') },
+        get howToVerify () { return t('release.v170.fix5.verify') }
+      }
+    ]
+  },
+  {
+    tag: 'v1.6.2',
+    date: '2026-11-12',
+    get summary () { return t('release.v162.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v162.fix1.title') },
+        get howToVerify () { return t('release.v162.fix1.verify') }
+      },
+      {
+        get title () { return t('release.v162.fix2.title') },
+        get howToVerify () { return t('release.v162.fix2.verify') }
+      },
+      {
+        get title () { return t('release.v162.fix3.title') },
+        get howToVerify () { return t('release.v162.fix3.verify') }
+      }
+    ]
+  },
+  {
+    tag: 'v1.6.1',
+    date: '2026-11-11',
+    get summary () { return t('release.v161.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v161.fix1.title') },
+        get howToVerify () { return t('release.v161.fix1.verify') }
+      },
+      {
+        get title () { return t('release.v161.fix2.title') },
+        get howToVerify () { return t('release.v161.fix2.verify') }
+      }
+    ]
+  },
+  {
+    tag: 'v1.6.0',
+    date: '2026-11-10',
+    get summary () { return t('release.v160.summary') },
+    fixes: [
+      {
+        get title () { return t('release.v160.fix1.title') },
+        get howToVerify () { return t('release.v160.fix1.verify') }
+      },
+      {
+        get title () { return t('release.v160.fix2.title') },
+        get howToVerify () { return t('release.v160.fix2.verify') }
+      },
+      {
+        get title () { return t('release.v160.fix3.title') },
+        get howToVerify () { return t('release.v160.fix3.verify') }
+      },
+      {
+        get title () { return t('release.v160.fix4.title') },
+        get howToVerify () { return t('release.v160.fix4.verify') }
+      }
+    ]
+  },
   {
     tag: 'v1.5.0',
     date: '2026-10-28',
-    summary: 'Files whose signature leaves the picture itself unprotected now turn red, and a signer whose certificate was revoked is named as revoked.',
+    get summary () { return t('release.v150.summary') },
     fixes: [
       {
-        title: 'A signature that does not cover the picture turns red',
-        howToVerify:
-          'Open a JPEG or PNG whose Content Credential leaves the image data out of its protected range. The badge turns red and the panel says which part was left out. A credential that leaves out only header metadata gets a note and keeps its verdict.'
+        get title () { return t('release.v150.fix1.title') },
+        get howToVerify () { return t('release.v150.fix1.verify') }
       },
       {
-        title: 'A revoked signing certificate says so',
-        howToVerify:
-          'Open a file signed by a trusted certificate that its issuer has revoked, with the revocation answer stored in the file. The badge turns red and reads "Signer\'s certificate revoked", not "Changed after signing". An issuer that cannot be reached never turns a file red.'
+        get title () { return t('release.v150.fix2.title') },
+        get howToVerify () { return t('release.v150.fix2.verify') }
       }
     ]
   },

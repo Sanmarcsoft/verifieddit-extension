@@ -18,6 +18,7 @@
 
 import { mediaFetchAllowed, readCapped, redirectPolicy, MEDIA_IDLE_MS } from './fetchGuard'
 import { readCredentialBox, type Box, type ByteSource } from './bmffVerify'
+import { t, formatSize } from './i18n'
 
 export interface RemoteOptions {
   pageUrl: string | undefined
@@ -43,14 +44,14 @@ async function ranged (url: string, start: number, endInclusive: number, opts: R
     const landed = mediaFetchAllowed(response.url, opts.pageUrl)
     if (!landed.ok) {
       void response.body?.cancel().catch(() => {})
-      return { refused: `the address redirected, and ${landed.reason}` }
+      return { refused: t('reason.redirected', { reason: landed.reason }) }
     }
   }
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '')
   if (response.status !== 206 || range == null || Number(range[1]) !== start) {
     // A server that ignores Range answers with the whole file. That body is not read.
     void response.body?.cancel().catch(() => {})
-    return { refused: 'the server did not answer with the range asked for' }
+    return { refused: t('reason.range.ignored') }
   }
   // The header must promise no more than was asked for, and the body is then
   // read through a cap of exactly that much: a server cannot answer a 16-byte
@@ -58,15 +59,15 @@ async function ranged (url: string, start: number, endInclusive: number, opts: R
   const promised = Number(range[2]) - start + 1
   if (promised < 1 || promised > endInclusive - start + 1) {
     void response.body?.cancel().catch(() => {})
-    return { refused: 'the server sent a different range than asked for' }
+    return { refused: t('reason.range.different') }
   }
   let bytes: Uint8Array
   try {
     bytes = new Uint8Array(await (await readCapped(response, promised)).arrayBuffer())
   } catch {
-    return { refused: 'the server sent a larger range than it said it would' }
+    return { refused: t('reason.range.larger') }
   }
-  if (bytes.length !== promised) return { refused: 'the server sent a different range than asked for' }
+  if (bytes.length !== promised) return { refused: t('reason.range.different') }
   return { bytes, total: Number(range[3]) }
 }
 
@@ -96,11 +97,11 @@ export function rangeSource (url: string, size: number, opts: RemoteOptions): By
     size,
     read: async (start, end) => {
       if (end <= start) return new Uint8Array()
-      if (++requests > max) throw new Error('too many requests for one file')
+      if (++requests > max) throw new Error(t('reason.range.tooMany'))
       const got = await ranged(url, start, end - 1, opts)
-      if ('refused' in got) throw new Error(`range request refused: ${got.refused}`)
-      if (got.total !== size) throw new Error('range request refused: the file changed size while it was being read')
-      if (got.bytes.length !== end - start) throw new Error('range request refused: short read')
+      if ('refused' in got) throw new Error(t('reason.range.refused', { reason: got.refused }))
+      if (got.total !== size) throw new Error(t('reason.range.refused', { reason: t('reason.range.sizeChanged') }))
+      if (got.bytes.length !== end - start) throw new Error(t('reason.range.refused', { reason: t('reason.range.shortRead') }))
       return got.bytes
     }
   }
@@ -135,10 +136,9 @@ export function applyContentsCheck (codes: string[], check: ContentsCheck): stri
 
 /** The one sentence shown, and read aloud, about what was done with the file's contents. */
 export function contentsNote (check: { state: ContentsCheck, bytes: number, note?: string }): string {
-  const size = check.bytes >= 1024 * 1024 * 1024 ? `${(check.bytes / (1024 * 1024 * 1024)).toFixed(1)} GB` : `${Math.round(check.bytes / (1024 * 1024))} MB`
-  const limits = 'Who signed it and when are verified, but not that this copy is unchanged.'
-  if (check.state === 'verified') return `Contents checked: all ${size} of this file match its credential.`
-  if (check.state === 'changed') return 'This file does not match its credential: it was changed after it was signed.'
-  if (check.note != null && check.note !== '') return `Contents not checked: ${check.note}. ${limits}`
-  return `Contents not checked. This file is ${size}, so only its credential was read. ${limits} Right-click it and choose Verify to check the contents.`
+  const size = formatSize(check.bytes)
+  if (check.state === 'verified') return t('contents.verified', { size })
+  if (check.state === 'changed') return t('contents.changed')
+  if (check.note != null && check.note !== '') return t('contents.notCheckedBecause', { note: check.note })
+  return t('contents.notCheckedLarge', { size })
 }

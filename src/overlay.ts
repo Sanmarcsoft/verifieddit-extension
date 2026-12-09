@@ -4,6 +4,9 @@
  */
 
 import { MSG_UPDATE_FRAME_HEIGHT, MSG_CLAIM_OVERLAY_FRAME, OVERLAY_HELLO_KEY, OVERLAY_Z_INDEX, type MSG_PAYLOAD } from './constants'
+import { t, onLocaleChange } from './i18n'
+import { fitTop } from './overlayFit'
+import { isOwnExtensionOrigin } from './extensionOrigin'
 
 export class C2paOverlay /* extends HTMLElement */ {
   private static singleInstance: C2paOverlay
@@ -15,7 +18,8 @@ export class C2paOverlay /* extends HTMLElement */ {
     iframe.src = `${chrome.runtime.getURL('iframe.html')}`
     iframe.tabIndex = 0
     // #129: name the frame for assistive tech (was an anonymous "frame").
-    iframe.title = 'Content Credentials verification'
+    iframe.title = t('overlay.frameTitle')
+    onLocaleChange(() => { iframe.title = t('overlay.frameTitle') })
     // The provenance diagram's "Full screen" control needs to escape this
     // iframe. Without the permission, `requestFullscreen()` inside the frame is
     // rejected, and the CSS fallback (`position: fixed; height: 100vh`) resolves
@@ -88,9 +92,9 @@ export class C2paOverlay /* extends HTMLElement */ {
     // background gave its port; we pass it on only when the message came from
     // the window of the iframe created above. A page can frame iframe.html
     // itself, but it cannot make a message arrive from OUR frame's window.
-    const panelOrigin = new URL(chrome.runtime.getURL('')).origin
+    const extensionBase = chrome.runtime.getURL('')
     window.addEventListener('message', (event: MessageEvent) => {
-      if (event.source !== iframe.contentWindow || event.origin !== panelOrigin) return
+      if (event.source !== iframe.contentWindow || !isOwnExtensionOrigin(event.origin, extensionBase)) return
       const nonce = (event.data as Record<string, unknown> | null)?.[OVERLAY_HELLO_KEY]
       if (typeof nonce !== 'string' || !/^[0-9a-f-]{36}$/.test(nonce)) return
       void chrome.runtime.sendMessage({ action: MSG_CLAIM_OVERLAY_FRAME, data: nonce }).catch(() => {})
@@ -104,6 +108,7 @@ export class C2paOverlay /* extends HTMLElement */ {
       (request: MSG_PAYLOAD, sender, sendResponse) => {
         if (request.action === MSG_UPDATE_FRAME_HEIGHT) {
           this._iframe.style.height = `${request.data as number}px`
+          this.keepInWindow()
         }
       }
     )
@@ -126,6 +131,18 @@ export class C2paOverlay /* extends HTMLElement */ {
     if (this._iframe.style.visibility !== 'hidden') {
       this._iframe.style.visibility = 'hidden'
     }
+  }
+
+  /**
+   * The panel resizes its frame after every redraw (#192: each view has its own
+   * height), and the frame grows downward from where it was placed. Move an open
+   * pop-up up just far enough that its bottom stays inside the window.
+   */
+  private keepInWindow (): void {
+    if (this._iframe.style.visibility !== 'visible') return
+    const top = this._iframe.getBoundingClientRect().top + window.scrollY
+    const fitted = fitTop(top, this._iframe.offsetHeight, window.scrollY, window.innerHeight, 5)
+    if (fitted !== top) this._iframe.style.top = `${fitted}px`
   }
 
   position (x: number, y: number): void {

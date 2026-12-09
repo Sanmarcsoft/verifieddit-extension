@@ -15,8 +15,10 @@
  * private address (DNS rebinding) is not caught here; nothing in an extension
  * can see the resolved address before the request is made.
  *
- * Free of imports and side effects, so it can be tested without a browser.
+ * Free of side effects, so it can be tested without a browser. Its one import is
+ * the light i18n module, for the reasons it gives.
  */
+import { t, formatSize } from './i18n'
 
 /** No single file the extension verifies needs more than this in memory. */
 export const MEDIA_MAX_BYTES = 512 * 1024 * 1024
@@ -112,14 +114,14 @@ export function mediaFetchAllowed (mediaUrl: string, pageUrl: string | undefined
   try {
     media = new URL(mediaUrl)
   } catch {
-    return { ok: false, reason: 'not a valid address' }
+    return { ok: false, reason: t('reason.invalidAddress') }
   }
   if (media.protocol === 'data:') return { ok: true }
   if (media.protocol !== 'http:' && media.protocol !== 'https:') {
-    return { ok: false, reason: `${media.protocol} addresses are not fetched` }
+    return { ok: false, reason: t('reason.protocol', { protocol: media.protocol }) }
   }
   if (isPrivateHost(media.hostname) && !pageIsPrivate(pageUrl)) {
-    return { ok: false, reason: 'a public page may not make the extension fetch from a private address' }
+    return { ok: false, reason: t('reason.privateAddress') }
   }
   return { ok: true }
 }
@@ -146,12 +148,12 @@ export async function readCapped (
   const graceMs = opts.graceMs ?? MEDIA_GRACE_MS
   const minRate = opts.minBytesPerSecond ?? MEDIA_MIN_BYTES_PER_SECOND
   const began = Date.now()
-  const mb = (bytes: number): string => bytes >= 1024 * 1024 * 1024 ? `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB` : `${Math.round(bytes / (1024 * 1024))} MB`
+  const mb = formatSize
   // Two different facts: this device cannot hold the file, or nobody asked for
   // it and automatic scanning does not fetch large files. The second has a remedy.
   const tooLarge = (size?: number): Error => new Error(userAsked
-    ? `File too large to verify here${size != null ? `: it is ${mb(size)}, and` : ':'} the limit on this device is ${mb(maxBytes)}`
-    : `Automatic scanning skips files over ${mb(maxBytes)}${size != null ? ` (this one is ${mb(size)})` : ''}. Right-click it and choose Verify to check it.`)
+    ? (size != null ? t('reason.tooLarge.sized', { size: mb(size), limit: mb(maxBytes) }) : t('reason.tooLarge', { limit: mb(maxBytes) }))
+    : (size != null ? t('reason.autoSkip.sized', { size: mb(size), limit: mb(maxBytes) }) : t('reason.autoSkip', { limit: mb(maxBytes) })))
   const declared = Number(response.headers.get('content-length') ?? '')
   if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge(declared)
   const type = (response.headers.get('content-type') ?? '').split(';')[0].trim()
@@ -170,7 +172,7 @@ export async function readCapped (
   let stalled: (() => void) | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   const stall = new Promise<never>((_resolve, reject) => {
-    stalled = () => { reject(new Error('Download stalled: the server stopped sending')) }
+    stalled = () => { reject(new Error(t('reason.stalled'))) }
   })
   const kick = (): void => {
     clearTimeout(timer)
@@ -187,7 +189,7 @@ export async function readCapped (
       const seconds = (Date.now() - began) / 1000
       if (seconds * 1000 > graceMs && total / seconds < minRate) {
         opts.onStall?.()
-        controller.error(new Error('Download too slow to finish: the server is sending almost nothing'))
+        controller.error(new Error(t('reason.tooSlow')))
         return
       }
       controller.enqueue(chunk)
@@ -256,7 +258,7 @@ export function limiter (max: number, maxWaiting = 200): <T>(job: () => Promise<
   return async <T>(job: () => Promise<T>): Promise<T> => {
     if (active >= max) {
       // A queue that only grows is its own problem; refuse rather than hoard.
-      if (waiting.length >= maxWaiting) throw new Error('Too many files waiting to be checked')
+      if (waiting.length >= maxWaiting) throw new Error(t('reason.queueFull'))
       await new Promise<void>((resolve) => { waiting.push(resolve) })
     }
     active++

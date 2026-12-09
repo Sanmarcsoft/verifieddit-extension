@@ -6,6 +6,7 @@
 import { badgeSvg, explainBadge, isBadgeStatus, type BadgeStatus } from './badgeArt'
 import { ICON_ONLY_DEFAULT, ICON_ONLY_KEY, CR_ICON_SIZE, CR_ICON_Z_INDEX, type VALIDATION_STATUS, CR_ICON_MARGIN_RIGHT, CR_ICON_MARGIN_TOP, CR_ICON_AUDIO_MARGIN_TOP, CR_ICON_AUDIO_MARGIN_RIGHT } from './constants'
 import { type MediaElement } from './mediaRecord'
+import { t, onLocaleChange } from './i18n'
 
 // C2PA CR branding — two-tone scheme baked in per status (fix #52).
 // Root cause of the prior "just a color" rendering: the inline SVG strings
@@ -47,7 +48,10 @@ const imageSources: { [key in VALIDATION_STATUS]: string } = {
 // Icon-only mode (#184): the user's display preference, read once and followed
 // live, so a badge already on the page changes the moment the switch does.
 let iconOnly = ICON_ONLY_DEFAULT
-const liveIcons = new Set<{ redraw: () => void }>()
+const liveIcons = new Set<{ redraw: () => void, retitle: () => void }>()
+
+// Hover words follow a language change on badges already on the page.
+onLocaleChange(() => { for (const icon of liveIcons) icon.retitle() })
 
 function sourceOf (status: VALIDATION_STATUS): string {
   if (iconOnly && isBadgeStatus(status)) return badgeSvg(status, { iconOnly: true })
@@ -104,6 +108,8 @@ export class CrIcon {
   private readonly _parent: MediaElement
   private _status: VALIDATION_STATUS
   private _clickListener: ((this: HTMLDivElement, ev: MouseEvent) => unknown) | undefined
+  /** What the hover title was last built from, so it can be built again in a new language. */
+  private _link: { url: string, instead?: string | (() => string) } | null = null
 
   constructor (parent: MediaElement, status: VALIDATION_STATUS) {
     this._parent = parent
@@ -125,22 +131,31 @@ export class CrIcon {
     this.show()
   }
 
-  public setMetadataLink (url: string, instead?: string): void {
+  public setMetadataLink (url: string, instead?: string | (() => string)): void {
     if (this._crDiv == null) {
       throw new Error('Icon not created')
     }
+    this._link = { url, instead }
+    this.retitle()
+  }
+
+  /** Build the hover title again, after a language change. */
+  public retitle (): void {
+    if (this._crDiv == null || this._link == null) return
+    const { url } = this._link
     // `instead` replaces the badge's usual words when they would say something
     // that is not true of this file (see uncheckedContentsTitle).
+    const instead = typeof this._link.instead === 'function' ? this._link.instead() : this._link.instead
     if (instead != null && instead !== '') {
-      this._crDiv.title = `${instead} Click for details.\n${url}`
+      this._crDiv.title = `${instead} ${t('icon.clickForDetails')}\n${url}`
       return
     }
     // Hover says what the badge means, in plain words; the click shows the detail.
     const status = this._status
     this._crDiv.title = isBadgeStatus(status)
       // The address stays on its own last line: it says which file the badge is about.
-      ? `${explainBadge(status).title}. ${explainBadge(status).text} Click for details.\n${url}`
-      : `Click to view Content Credentials: ${url}`
+      ? `${t('icon.titleSentence', { title: explainBadge(status).title })} ${explainBadge(status).text} ${t('icon.clickForDetails')}\n${url}`
+      : t('icon.clickToView', { url })
   }
 
   public remove (): void {

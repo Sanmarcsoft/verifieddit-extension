@@ -10,6 +10,8 @@
  * trusteddit-www (mapHubResponse), both of which map a Verify HUB response.
  */
 
+import { t, type MessageKey } from './i18n'
+
 export type Verdict = 'verified' | 'authentic' | 'invalid' | 'unsigned'
 
 // A C2PA validation_status code is a real INTEGRITY failure (→ "invalid"/red)
@@ -27,35 +29,110 @@ const NON_FATAL_VALIDATION_CODE = /\.(untrusted|expired|outsideValidity)$/i
 // or a check that was skipped says nothing against the file.
 const INCONCLUSIVE_OR_GOOD_OCSP_CODE = /^signingCredential\.ocsp\.(notRevoked|unknown|inaccessible|skipped)$/i
 
+/** The revocation list's own answers: a good one, or a list too old to trust for new revocations. Never a failure. */
+const REVOCATION_LIST_INFO_CODE = /^verifieddit\.revocationList\.(notRevoked|stale)$/
+
 /** Exclusions that leave out only header metadata: shown as a note, never a failure (#209). */
 const METADATA_EXCLUSION_CODE = 'verifieddit.dataHash.exclusionCoversMetadata'
 
 export function isFatalValidationCode (code: string): boolean {
-  return code !== '' && !NON_FATAL_VALIDATION_CODE.test(code) && !INCONCLUSIVE_OR_GOOD_OCSP_CODE.test(code) && code !== METADATA_EXCLUSION_CODE
+  return code !== '' && !NON_FATAL_VALIDATION_CODE.test(code) && !INCONCLUSIVE_OR_GOOD_OCSP_CODE.test(code) && !REVOCATION_LIST_INFO_CODE.test(code) && code !== METADATA_EXCLUSION_CODE
 }
 
-export type RevocationStatus = 'revoked' | 'good' | 'unknown' | 'unreachable' | 'not-checked'
+/**
+ * The C2PA hard-binding failures: the file's own bytes were hashed and the hash
+ * differs from the one the credential recorded. Only these show the contents
+ * changed (#192 review, R3). assertion.hashedURI.mismatch is deliberately not
+ * here: it says an assertion inside the credential no longer matches the claim,
+ * which is a broken credential, not a changed file. verifieddit.dataHash.* codes
+ * are our own policy findings about what the hash covers, not a comparison.
+ */
+const CONTENTS_HASH_MISMATCH_CODE = /^assertion\.(dataHash|bmffHash|boxesHash|collectionHash)\.mismatch$/i
+
+/** Whether the codes show the file's contents differ from what was signed. */
+export function contentsChanged (codes: readonly string[]): boolean {
+  return codes.some((c) => CONTENTS_HASH_MISMATCH_CODE.test(c))
+}
+
+export type RevocationStatus = 'revoked' | 'good' | 'unknown' | 'unreachable' | 'stale' | 'not-checked'
 
 /** What the codes say about the signing certificate's revocation; "revoked" outranks the rest. */
 export function revocationStatusOf (codes: readonly string[]): RevocationStatus {
   const has = (s: string): boolean => codes.some((c) => c.toLowerCase() === `signingcredential.ocsp.${s.toLowerCase()}`)
+  const listSays = (s: string): boolean => codes.includes(`verifieddit.revocationList.${s}`)
   if (has('revoked')) return 'revoked'
-  if (has('notRevoked')) return 'good'
+  if (has('notRevoked') || listSays('notRevoked')) return 'good'
   if (has('unknown')) return 'unknown'
   if (has('inaccessible')) return 'unreachable'
+  if (listSays('stale')) return 'stale'
   return 'not-checked'
 }
 
-const CODE_DESCRIPTIONS: Record<string, string> = {
-  'verifieddit.dataHash.zeroCoverage': 'The credential protects none of this file: its hash leaves every byte out, so the contents could be anything.',
-  'verifieddit.dataHash.exclusionOutOfPolicy': 'The credential leaves part of the image itself out of its hash, so that part could have been changed without the signature showing it.',
-  'verifieddit.dataHash.exclusionCoversMetadata': 'Some metadata in this file (such as camera EXIF data) is not covered by the signature. The image itself is.',
-  'signingCredential.ocsp.revoked': 'The certificate that signed this credential has been revoked by its issuer.'
+/**
+ * The panel line for a revocation status. "revoked" has none (it is already listed as an
+ * error). "not-checked" gets one: Hacker Factor (2026-10-15) showed validators that
+ * stay silent here reporting revoked forgeries as trusted.
+ */
+export function revocationNoteKey (status: RevocationStatus): MessageKey | null {
+  switch (status) {
+    case 'good': return 'panel.revocation.good'
+    case 'unknown': return 'panel.revocation.unknown'
+    case 'unreachable': return 'panel.revocation.unreachable'
+    case 'stale': return 'panel.revocation.stale'
+    case 'not-checked': return 'panel.revocation.notChecked'
+    default: return null
+  }
+}
+
+/** Epoch ms of an EXIF-style time that names its zone (or has an offset beside it); null otherwise. */
+function zonedTime (value: unknown, offset: unknown): number | null {
+  if (typeof value !== 'string') return null
+  let v = value.trim().replace(/^(\d{4}):(\d{2}):(\d{2})[ T]/, '$1-$2-$3T')
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(v)) {
+    if (typeof offset !== 'string' || !/^[+-]\d{2}:\d{2}$/.test(offset.trim())) return null
+    v += offset.trim()
+  }
+  const t = Date.parse(v)
+  return Number.isNaN(t) ? null : t
+}
+
+/**
+ * Whether a trusted timestamp is earlier than the capture time the active manifest declares
+ * (Hacker Factor, "C2PA in a Court of Law", 2025-10-20). A real capture cannot be timestamped
+ * before it was taken. Only a trusted timestamp's time counts, and only a capture time with a
+ * known zone; anything less says nothing. Same rule as verifieddit.com.
+ */
+export function timestampPrecedesCapture (
+  { codes, signatureTime, assertions }: { codes: readonly string[], signatureTime: string | null | undefined, assertions: ReadonlyArray<{ label?: unknown, data?: unknown }> | null | undefined }
+): boolean {
+  if (!timestampEvidenceFromC2pa({ codes, signatureTime }).authorityTrusted) return false
+  const signed = Date.parse(String(signatureTime))
+  if (Number.isNaN(signed)) return false
+  for (const a of assertions ?? []) {
+    const data = a?.data != null && typeof a.data === 'object' ? a.data as Record<string, unknown> : null
+    if (data == null) continue
+    const keys = Object.keys(data)
+    const dto = keys.find((k) => /(^|:)datetimeoriginal$/i.test(k))
+    if (dto == null) continue
+    const off = keys.find((k) => /(^|:)offsettimeoriginal$/i.test(k))
+    const captured = zonedTime(data[dto], off != null ? data[off] : undefined)
+    if (captured != null) return signed < captured
+  }
+  return false
+}
+
+/** The codes a reader most needs explained, and where their words live. The codes themselves are never translated. */
+const CODE_DESCRIPTIONS: Record<string, MessageKey> = {
+  'verifieddit.dataHash.zeroCoverage': 'verdict.code.zeroCoverage',
+  'verifieddit.dataHash.exclusionOutOfPolicy': 'verdict.code.exclusionOutOfPolicy',
+  'verifieddit.dataHash.exclusionCoversMetadata': 'verdict.code.exclusionCoversMetadata',
+  'signingCredential.ocsp.revoked': 'verdict.code.revoked'
 }
 
 /** Plain words for the codes a reader most needs explained; any other code is shown as it is. */
 export function describeValidationCode (code: string): string {
-  return CODE_DESCRIPTIONS[code] ?? code
+  const key = CODE_DESCRIPTIONS[code]
+  return key != null ? t(key) : code
 }
 
 /** Codes that describe the credential's lifetime or trust, never the content's integrity. */

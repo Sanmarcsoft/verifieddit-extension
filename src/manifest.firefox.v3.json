@@ -1,9 +1,10 @@
 {
     "manifest_version": 3,
-    "name": "Verifieddit: C2PA Content Credential Verifier",
-    "short_name": "Verifieddit",
-    "description": "Verify content authenticity with C2PA Content Credentials. See who signed a file, whether it was altered, and declared AI origin.",
-    "version": "1.5.0",
+    "default_locale": "en",
+    "name": "__MSG_extNameFirefox__",
+    "short_name": "__MSG_extShortName__",
+    "description": "__MSG_extDescription__",
+    "version": "1.7.2",
     "browser_specific_settings": {
         "gecko": {
             "id": "verifieddit@verifieddit.com",
@@ -17,6 +18,9 @@
                     "technicalAndInteraction"
                 ]
             }
+        },
+        "gecko_android": {
+            "strict_min_version": "142.0"
         }
     },
     "permissions": [

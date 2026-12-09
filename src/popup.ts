@@ -3,13 +3,16 @@
  *  Licensed under the MIT license.
  */
 
-import { CONTENTS_NOT_CHECKED } from './recovered'
+import { CONTENTS_NOT_CHECKED, contentsNotCheckedLabel, CERTIFICATE_EXPIRED, certificateExpiredLabel } from './recovered'
+import { t, tPlural, localizeDocument, onLocaleChange, getLocale, type MessageKey } from './i18n'
+import { wireLanguageSwitcher } from './languageSwitcher'
 import { isWebLink } from './fetchGuard'
+import { checkPastedLink, pickPastedLink, refusalOf, restorePasteMemory, PASTE_MEMORY_KEY, type PasteOutcome, type PasteView } from './pasteCheck'
 import { type TrustListInfo, getTrustListInfos, removeTrustList, addTSATrustFile, addTrustFile } from './trustlistProxy.js'
 import packageManifest from '../package.json'
 import { BUILD_INFO } from './build-info'
 import { familyTag } from './releaseTag.js'
-import { AUTO_SCAN_DEFAULT, MSG_AUTO_SCAN_UPDATED, MSG_REQUEST_C2PA_ENTRIES, TRUSTEDDIT_LINK, taggedLink, MSG_RESPONSE_C2PA_ENTRIES, MSG_RESPONSE_C2PA_SUMMARY, MANIFEST_STORE_PROBE_DEFAULT, MANIFEST_STORE_PROBE_KEY, ICON_ONLY_DEFAULT, ICON_ONLY_KEY } from './constants.js'
+import { AUTO_SCAN_DEFAULT, MSG_AUTO_SCAN_UPDATED, MSG_REQUEST_C2PA_ENTRIES, TRUSTEDDIT_LINK, taggedLink, MSG_RESPONSE_C2PA_ENTRIES, MSG_RESPONSE_C2PA_SUMMARY, MANIFEST_STORE_PROBE_DEFAULT, MANIFEST_STORE_PROBE_KEY, ICON_ONLY_DEFAULT, ICON_ONLY_KEY, LIVE_OCSP_DEFAULT, LIVE_OCSP_KEY } from './constants.js'
 import { getAnalyticsConsent, setAnalyticsConsent, options_opened } from './analytics.js'
 import { type C2paEntryDetails, type MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD, type MSG_RESPONSE_C2PA_SUMMARY_PAYLOAD } from './inject.js'
 import { crIconDataUrl, iconOnlyReady, isIconOnly } from './icon.js'
@@ -22,7 +25,7 @@ import { DIAGRAM_HANDOFF_KEY } from './constants'
 import { writeHandoff } from './diagramHandoff'
 import type { ProvenanceGraph } from './provenanceTypes'
 import { type ToggleSwitch } from './components/toggle.js'
-import { RELEASE_NOTES, DEMO_URL, type ReleaseEntry, type ReleaseFix } from './releaseNotes.js'
+import { RELEASE_NOTES, TRANSLATED_RELEASES, DEMO_URL, type ReleaseEntry, type ReleaseFix } from './releaseNotes.js'
 
 function setText (id: string, value: string): void {
   const el = document.getElementById(id)
@@ -51,7 +54,12 @@ function populateReleaseHeader (): void {
   const tag = releaseFamilyTag()
   setText('release-tag', tag)
   const isPrerelease = /-rc\d+/i.test(tag) || /-alpha|-beta/i.test(tag)
-  setText('release-stage', isPrerelease ? 'pre-release' : 'stable')
+  // A staged test build carries a fourth version number (scripts/stage-test-build.sh).
+  // It must never call itself stable: nobody has released it.
+  const testBuild = chrome.runtime.getManifest().version.split('.')[3]
+  setText('release-stage', testBuild != null
+    ? t('popup.about.testBuild', { n: testBuild })
+    : isPrerelease ? t('popup.about.preRelease') : t('popup.about.stable'))
   setHref('release-tag-link',
     BUILD_INFO.tag !== ''
       ? `${BUILD_INFO.repoUrl}/releases/tag/${BUILD_INFO.tag}`
@@ -62,14 +70,14 @@ function populateReleaseHeader (): void {
   // so we prefer the latter when we have it.
   const matching = RELEASE_NOTES.find(r => r.tag === tag)
   const displayDate = matching?.date ?? (BUILD_INFO.buildDate !== '' ? BUILD_INFO.buildDate.slice(0, 10) : '')
-  setText('release-date', displayDate !== '' ? `Released ${displayDate}` : '')
+  setText('release-date', displayDate !== '' ? t('popup.about.released', { date: displayDate }) : '')
 }
 
 function populateBuildInfo (): void {
   populateReleaseHeader()
   setText('version', BUILD_INFO.version)
   // version-name shows tag if at an exact release, else 'dev'
-  setText('version-name', BUILD_INFO.tag !== '' ? `(${BUILD_INFO.tag})` : '(dev)')
+  setText('version-name', BUILD_INFO.tag !== '' ? `(${BUILD_INFO.tag})` : t('popup.about.dev'))
 
   setText('tag-describe', BUILD_INFO.tagDescribe)
   if (BUILD_INFO.tag !== '') {
@@ -91,7 +99,12 @@ function renderWhatsNew (): void {
   const host = document.getElementById('whats-new')
   if (host == null) return
   const currentTag = releaseFamilyTag()
-  const html = RELEASE_NOTES.map((entry, idx) => renderReleaseEntry(entry, idx === 0 || entry.tag === currentTag)).join('')
+  // The newest entries are translated (releaseNotes.ts); a reader in another
+  // language is told, once, why the rest are in English. English readers see no note.
+  const olderNote = getLocale() !== 'en' && RELEASE_NOTES.length > TRANSLATED_RELEASES
+    ? `<p class="release-older-note detail-dim">${esc(t('release.olderInEnglish'))}</p>`
+    : ''
+  const html = RELEASE_NOTES.map((entry, idx) => (idx === TRANSLATED_RELEASES ? olderNote : '') + renderReleaseEntry(entry, idx === 0 || entry.tag === currentTag)).join('')
   host.innerHTML = html
 }
 
@@ -117,8 +130,8 @@ function renderFix (fix: ReleaseFix): string {
   return `
     <li class="release-fix">
       <div class="release-fix-title">${esc(fix.title)}</div>
-      <div class="release-fix-verify"><span class="release-fix-verify-label">How to verify:</span> ${esc(fix.howToVerify)}</div>
-      <a class="release-fix-verify-link" href="${esc(verifyHref)}" target="_blank" rel="noopener">Open /demo ↗</a>
+      <div class="release-fix-verify"><span class="release-fix-verify-label">${esc(t('popup.release.howToVerify'))}</span> ${esc(fix.howToVerify)}</div>
+      <a class="release-fix-verify-link" href="${esc(verifyHref)}" target="_blank" rel="noopener">${esc(t('popup.release.openDemo'))}</a>
     </li>
   `
 }
@@ -129,32 +142,32 @@ async function renderTrustListsTab (): Promise<void> {
   try {
     const tlis = await getTrustListInfos()
     if (tlis == null || tlis.length === 0) {
-      host.innerHTML = '<p class="detail-dim">No trust lists loaded yet. The background service worker may still be warming up — try closing and reopening this popup.</p>'
+      host.innerHTML = `<p class="detail-dim">${esc(t('popup.trustlists.none'))}</p>`
       return
     }
     const totalEntities = tlis.reduce((sum, tli) => sum + (tli.entities_count ?? 0), 0)
-    const summary = `<p class="trustlists-summary"><b>${tlis.length}</b> trust list${tlis.length === 1 ? '' : 's'} loaded · <b>${totalEntities}</b> entit${totalEntities === 1 ? 'y' : 'ies'} total</p>`
+    const summary = `<p class="trustlists-summary">${tPlural('popup.trustlists.summary.lists', tlis.length)} · ${tPlural('popup.trustlists.summary.entities', totalEntities)}</p>`
     const rows = tlis.map((tli) => {
-      const displayName = esc(tli.name ?? '(unnamed list)')
+      const displayName = esc(tli.name ?? t('popup.trustlists.unnamed'))
       // A trust list names its own website; only a plain web address becomes a link.
       const website = isWebLink(tli.website)
         ? `<a href="${esc(tli.website)}" target="_blank" rel="noopener">${esc(tli.website)}</a>`
-        : tli.website?.length > 0 ? esc(tli.website) : '<span class="detail-dim">no website</span>'
+        : tli.website?.length > 0 ? esc(tli.website) : `<span class="detail-dim">${esc(t('popup.trustlists.noWebsite'))}</span>`
       const lastUpdated = tli.last_updated != null && tli.last_updated !== ''
         ? esc(tli.last_updated.slice(0, 10))
-        : '<span class="detail-dim">unknown</span>'
+        : `<span class="detail-dim">${esc(t('popup.trustlists.unknownDate'))}</span>`
       return `
         <li class="trustlist-row">
           <div class="trustlist-name">${displayName}</div>
-          <div class="trustlist-meta"><b>${tli.entities_count}</b> entit${tli.entities_count === 1 ? 'y' : 'ies'} · updated ${lastUpdated}</div>
+          <div class="trustlist-meta">${tPlural('popup.trustlists.entities', tli.entities_count)} · ${t('popup.trustlists.updated', { date: lastUpdated })}</div>
           <div class="trustlist-desc">${esc(tli.description ?? '')}</div>
-          <div class="trustlist-source">Source: ${website}</div>
+          <div class="trustlist-source">${t('popup.trustlists.source', { website })}</div>
         </li>
       `
     }).join('')
     host.innerHTML = `${summary}<ul class="trustlist-readonly">${rows}</ul>`
   } catch (err) {
-    host.innerHTML = `<p class="validation-errors">Couldn't load trust lists: ${esc(String((err as Error).message ?? err))}</p>`
+    host.innerHTML = `<p class="validation-errors">${esc(t('popup.trustlists.loadFailed', { error: String((err as Error).message ?? err) }))}</p>`
   }
 }
 
@@ -169,11 +182,13 @@ async function renderInitErrorBanner (): Promise<void> {
   const tlErr = stored.trustListsInitError as string | undefined
   if ((c2paErr == null || c2paErr === '') && (tlErr == null || tlErr === '')) return
 
+  // Rebuilt from scratch each time, so a language change or a second writer never stacks copies.
+  banner.replaceChildren()
   const parts: string[] = []
   if (c2paErr != null && c2paErr !== '') {
     const title = document.createElement('div')
     title.className = 'init-error-title'
-    title.textContent = 'C2PA engine failed to initialise'
+    title.textContent = t('popup.initError.c2pa')
     banner.appendChild(title)
     const detail = document.createElement('div')
     detail.textContent = c2paErr
@@ -184,7 +199,7 @@ async function renderInitErrorBanner (): Promise<void> {
     const title = document.createElement('div')
     title.className = 'init-error-title'
     title.style.marginTop = parts.length > 0 ? '6px' : '0'
-    title.textContent = 'Default trust lists failed to load'
+    title.textContent = t('popup.initError.trustLists')
     banner.appendChild(title)
     const detail = document.createElement('div')
     detail.textContent = tlErr
@@ -226,7 +241,27 @@ async function renderAnalyticsConsentBanner (): Promise<void> {
   })
 }
 
+/**
+ * Redraw everything the popup has already written, in the language now chosen.
+ * Static markup comes from data-i18n attributes; generated parts are rebuilt.
+ */
+function relocalize (): void {
+  localizeDocument(document)
+  populateBuildInfo()
+  renderWhatsNew()
+  renderBadgeLegend()
+  void renderInitErrorBanner()
+  if (_emptyText != null) setEmptyText(_emptyText)
+  for (const r of _payloads.values()) addValidationResult(r)
+  drawPasteView()
+  if (document.getElementById('trust-list-info')?.innerHTML !== '') void displayTrustListInfos()
+  void renderTrustListsTab()
+}
+
 document.addEventListener('DOMContentLoaded', function (): void {
+  localizeDocument(document)
+  onLocaleChange(relocalize)
+  wireLanguageSwitcher()
   void iconOnlyReady.then(renderBadgeLegend)
   populateBuildInfo()
   renderWhatsNew()
@@ -285,6 +320,17 @@ document.addEventListener('DOMContentLoaded', function (): void {
     void chrome.storage.local.set({ [MANIFEST_STORE_PROBE_KEY]: checked })
   })
 
+  // Opt-in live OCSP (#209): off until switched on. background.ts reads it per check.
+  const liveOcspToggle = document.getElementById('toggleLiveOcsp') as ToggleSwitch | null
+  if (liveOcspToggle != null) {
+    chrome.storage.local.get(LIVE_OCSP_KEY, (result) => {
+      liveOcspToggle.checked = result[LIVE_OCSP_KEY] ?? LIVE_OCSP_DEFAULT
+    })
+    liveOcspToggle.addEventListener('change', (event) => {
+      void chrome.storage.local.set({ [LIVE_OCSP_KEY]: (event as CustomEvent).detail.checked === true })
+    })
+  }
+
   // Icon-only badges: a display preference, nothing leaves the browser. The
   // legend and the rows already listed are redrawn so the change is seen at once.
   const iconOnlyToggle = document.getElementById('toggleIconOnly') as ToggleSwitch | null
@@ -340,7 +386,7 @@ document.addEventListener('DOMContentLoaded', function (): void {
         if (info !== null && info.innerHTML === '') {
           // Paint an immediate placeholder so the Options tab never
           // looks like it's forgotten to render trust lists (#59/#60 UX).
-          info.innerHTML = '<p class="detail-dim">Loading trust lists…</p>'
+          info.innerHTML = `<p class="detail-dim">${esc(t('popup.trustlists.loading'))}</p>`
         }
         void displayTrustListInfos()
       }
@@ -362,6 +408,7 @@ document.addEventListener('DOMContentLoaded', function (): void {
   // duplicate the Options-tab inputs but live alongside the list UI so
   // users don't have to hunt for them.
   wireTrustListImportControls()
+  wirePasteControl()
 })
 
 function wireTrustListImportControls (): void {
@@ -378,10 +425,10 @@ function wireTrustListImportControls (): void {
 
   if (fileInput != null) {
     fileInput.addEventListener('change', (ev) => {
-      const t = ev.target as HTMLInputElement
-      const f = t.files?.[0]
+      const input = ev.target as HTMLInputElement
+      const f = input.files?.[0]
       if (f == null) return
-      setStatus(`Reading ${f.name}…`)
+      setStatus(t('popup.trustlists.reading', { name: f.name }))
       const reader = new FileReader()
       reader.readAsText(f, 'UTF-8')
       reader.onload = () => {
@@ -390,14 +437,14 @@ function wireTrustListImportControls (): void {
           .then(async () => {
             await displayTrustListInfos()
             await renderTrustListsTab()
-            setStatus(`Imported ${f.name}`, 'ok')
-            t.value = ''
+            setStatus(t('popup.trustlists.imported', { name: f.name }), 'ok')
+            input.value = ''
           })
           .catch((err) => {
-            setStatus(`Import failed: ${String((err as Error).message ?? err)}`, 'error')
+            setStatus(t('popup.trustlists.importFailed', { error: String((err as Error).message ?? err) }), 'error')
           })
       }
-      reader.onerror = () => { setStatus('Failed to read file', 'error') }
+      reader.onerror = () => { setStatus(t('popup.trustlists.readFailed'), 'error') }
     })
   }
 
@@ -405,10 +452,10 @@ function wireTrustListImportControls (): void {
     fetchBtn.addEventListener('click', () => {
       const url = urlInput.value.trim()
       if (url === '' || !/^https?:\/\//i.test(url)) {
-        setStatus('Enter a full http(s) URL.', 'error')
+        setStatus(t('popup.trustlists.badUrl'), 'error')
         return
       }
-      setStatus(`Fetching ${url}…`)
+      setStatus(t('popup.trustlists.fetching', { url }))
       fetch(url, { credentials: 'omit' })
         .then(async (r) => {
           if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -418,10 +465,10 @@ function wireTrustListImportControls (): void {
           await addTrustFile(contents)
           await displayTrustListInfos()
           await renderTrustListsTab()
-          setStatus(`Imported from ${url}`, 'ok')
+          setStatus(t('popup.trustlists.importedFrom', { url }), 'ok')
           urlInput.value = ''
         })
-        .catch((err) => { setStatus(`Fetch failed: ${String((err as Error).message ?? err)}`, 'error') })
+        .catch((err) => { setStatus(t('popup.trustlists.fetchFailed', { error: String((err as Error).message ?? err) }), 'error') })
     })
   }
 }
@@ -432,9 +479,11 @@ function wireTrustListImportControls (): void {
  */
 async function showResults (): Promise<void> {
   const activeBrowserTab = await chrome.tabs.query({ active: true, currentWindow: true })
-  const id = activeBrowserTab[0].id
+  // Firefox for Android answers this query only in part and can return no tab
+  // at all (the popup is itself a page there); that is "no tab", not a crash.
+  const id = activeBrowserTab[0]?.id
   if (id == null) {
-    setEmptyText(NO_TAB_TEXT)
+    setEmptyText(() => t('popup.noTab'))
     return
   }
   armScanTimeout()
@@ -444,12 +493,11 @@ async function showResults (): Promise<void> {
       // No content script in this tab: a browser page, the Web Store, a PDF
       // viewer, or a page loaded before the extension was installed. Say so,
       // rather than leaving the placeholder implying a scan is under way.
-      setEmptyText(NO_CONTENT_SCRIPT_TEXT)
+      setEmptyText(noContentScriptText)
     })
 }
 
-const NO_TAB_TEXT = 'No active tab to scan.'
-const NO_CONTENT_SCRIPT_TEXT = 'Verifieddit cannot read this page. Browser and Web Store pages are off limits; on an ordinary page, reload the tab and try again.'
+const noContentScriptText = (): string => t('popup.noContentScript')
 /**
  * How long to wait for the first frame to answer before saying so. The content
  * script answers in milliseconds when it is there at all, so anything past this
@@ -461,10 +509,14 @@ let _entriesRendered = 0
 let _scanTimer: ReturnType<typeof setTimeout> | undefined
 const _summaries = new Map<number, MSG_RESPONSE_C2PA_SUMMARY_PAYLOAD>()
 
-function setEmptyText (text: string): void {
+/** The placeholder's words, kept as a function so a language change can say them again. */
+let _emptyText: (() => string) | null = null
+
+function setEmptyText (text: () => string): void {
+  _emptyText = text
   const empty = document.getElementById('validationEmpty')
   if (empty == null) return
-  empty.textContent = text
+  empty.textContent = text()
   empty.style.display = _entriesRendered > 0 ? 'none' : ''
 }
 
@@ -472,7 +524,7 @@ function armScanTimeout (): void {
   if (_scanTimer != null) clearTimeout(_scanTimer)
   _scanTimer = setTimeout(() => {
     if (_entriesRendered === 0 && _summaries.size === 0) {
-      setEmptyText(NO_CONTENT_SCRIPT_TEXT)
+      setEmptyText(noContentScriptText)
     }
   }, SCAN_TIMEOUT)
 }
@@ -493,13 +545,29 @@ function noteSummary (frameId: number, summary: MSG_RESPONSE_C2PA_SUMMARY_PAYLOA
   const all = Array.from(_summaries.values())
   const pending = all.reduce((n, s) => n + s.pending, 0)
   if (pending > 0) {
-    setEmptyText(`Checking ${pending} ${pending === 1 ? 'file' : 'files'} on this page…`)
+    setEmptyText(() => tPlural('popup.checking', pending))
     return
   }
   const total = all.reduce((n, s) => n + s.total, 0)
   setEmptyText(total === 0
-    ? 'No images, video or audio were found on this page.'
-    : 'Scan finished. Nothing could be listed for this page.')
+    ? () => t('popup.nothingFound')
+    : () => t('popup.nothingListed'))
+}
+
+/*
+ * inject.ts fills gaps in an entry with fixed English markers, so the entry
+ * stays machine-stable across frames; they are put into words only here.
+ */
+const PAYLOAD_PLACEHOLDERS: Record<string, MessageKey> = {
+  '(unknown signer)': 'inject.unknownSigner',
+  '(untitled)': 'inject.untitled',
+  '(unnamed manifest)': 'inject.unnamedManifest',
+  '(unnamed)': 'inject.unnamed'
+}
+
+function shown (s: string): string {
+  const key = PAYLOAD_PLACEHOLDERS[s]
+  return key != null ? t(key) : s
 }
 
 // Escape untrusted strings before insertion into innerHTML (#59).
@@ -512,32 +580,34 @@ function statusLabel (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): { text: string, cls
   // 'unavailable' shares the red 'error' status code with a genuine integrity
   // failure but is a different claim, so it gets its own label. "Unchecked"
   // says we could not look; "Invalid" would say the file is broken.
-  if (r.kind === 'unavailable') return { text: 'Unchecked', cls: 'status-unavailable' }
+  if (r.kind === 'unavailable') return { text: t('popup.status.unchecked'), cls: 'status-unavailable' }
   // Amber because its contents were not checked (a large file), not because of who signed it.
-  if (r.kind === 'credentials' && r.detail === CONTENTS_NOT_CHECKED) return { text: CONTENTS_NOT_CHECKED, cls: 'status-warning' }
+  if (r.kind === 'credentials' && r.detail === CONTENTS_NOT_CHECKED) return { text: contentsNotCheckedLabel(), cls: 'status-warning' }
+  // Amber because a trusted signer's certificate expired: "Untrusted" would be false.
+  if (r.kind === 'credentials' && r.detail === CERTIFICATE_EXPIRED) return { text: certificateExpiredLabel(), cls: 'status-warning' }
   switch (r.status) {
-    case 'success':         return { text: 'Trusted',     cls: 'status-success' }
-    case 'warning':         return { text: 'Untrusted',   cls: 'status-warning' }
-    case 'error':           return { text: 'Invalid',     cls: 'status-error' }
-    case 'ai-success':      return { text: 'AI (signed)', cls: 'status-ai-success' }
-    case 'ai-error':        return { text: 'AI (error)',  cls: 'status-ai-error' }
-    case 'revoked':         return { text: 'Revoked',     cls: 'status-error' }
-    case 'no-credentials':  return { text: 'No label',    cls: 'status-no-credentials' }
-    case 'success-durable':    return { text: 'Trusted, backed up', cls: 'status-success' }
-    case 'warning-durable':    return { text: 'Untrusted, backed up', cls: 'status-warning' }
-    case 'error-durable':      return { text: 'Invalid, original on record', cls: 'status-error' }
-    case 'ai-success-durable': return { text: 'AI (signed), backed up', cls: 'status-ai-success' }
-    case 'stripped':           return { text: 'Recovered from registry', cls: 'status-recovered' }
-    case 'stripped-ai':        return { text: 'Recovered from registry: AI', cls: 'status-recovered-ai' }
-    case 'stripped-unknown':   return { text: 'Recovered from registry', cls: 'status-recovered' }
-    case 'unavailable':        return { text: 'Unchecked',   cls: 'status-unavailable' }
+    case 'success':         return { text: t('popup.status.trusted'),   cls: 'status-success' }
+    case 'warning':         return { text: t('popup.status.untrusted'), cls: 'status-warning' }
+    case 'error':           return { text: t('popup.status.invalid'),   cls: 'status-error' }
+    case 'ai-success':      return { text: t('popup.status.aiSigned'),  cls: 'status-ai-success' }
+    case 'ai-error':        return { text: t('popup.status.aiError'),   cls: 'status-ai-error' }
+    case 'revoked':         return { text: t('popup.status.revoked'),   cls: 'status-error' }
+    case 'no-credentials':  return { text: t('popup.status.noLabel'),   cls: 'status-no-credentials' }
+    case 'success-durable':    return { text: t('popup.status.trustedDurable'), cls: 'status-success' }
+    case 'warning-durable':    return { text: t('popup.status.untrustedDurable'), cls: 'status-warning' }
+    case 'error-durable':      return { text: t('popup.status.invalidDurable'), cls: 'status-error' }
+    case 'ai-success-durable': return { text: t('popup.status.aiSignedDurable'), cls: 'status-ai-success' }
+    case 'stripped':           return { text: t('popup.status.recovered'), cls: 'status-recovered' }
+    case 'stripped-ai':        return { text: t('popup.status.recoveredAi'), cls: 'status-recovered-ai' }
+    case 'stripped-unknown':   return { text: t('popup.status.recovered'), cls: 'status-recovered' }
+    case 'unavailable':        return { text: t('popup.status.unchecked'), cls: 'status-unavailable' }
     default:                return { text: r.status,      cls: 'status-unknown' }
   }
 }
 
 function renderIngredientTree (ingredients: C2paEntryDetails['ingredients']): string {
   if (ingredients.length === 0) {
-    return '<div class="ingredient-empty">No ingredients in manifest</div>'
+    return `<div class="ingredient-empty">${esc(t('popup.ingredients.none'))}</div>`
   }
   const rows = ingredients.map((ing) => {
     const thumb = ing.thumbnail != null && ing.thumbnail !== ''
@@ -547,8 +617,8 @@ function renderIngredientTree (ingredients: C2paEntryDetails['ingredients']): st
       <li class="ingredient">
         ${thumb}
         <div class="ingredient-meta">
-          <div class="ingredient-title">${esc(ing.title)}</div>
-          <div class="ingredient-dim">${esc(ing.format)} · in ${esc(ing.parentManifest)}</div>
+          <div class="ingredient-title">${esc(shown(ing.title))}</div>
+          <div class="ingredient-dim">${esc(t('popup.ingredients.in', { format: ing.format, manifest: shown(ing.parentManifest) }))}</div>
         </div>
       </li>`
   }).join('')
@@ -567,43 +637,43 @@ const _rows = new Map<string, Element>()
 /** Details panel for a file whose credentials we read. */
 function credentialsDetails (c: C2paEntryDetails): string {
   const errorsSection = c.validationErrors.length > 0
-    ? `<dt>Errors</dt><dd class="validation-errors">${c.validationErrors.map((e) => `<div>${esc(e)}</div>`).join('')}</dd>`
+    ? `<dt>${esc(t('popup.details.errors'))}</dt><dd class="validation-errors">${c.validationErrors.map((e) => `<div>${esc(e)}</div>`).join('')}</dd>`
     : ''
 
   const trustLine = c.trustListName != null
     ? `${esc(c.trustListName)}${c.trustListEntity != null ? ` · ${esc(c.trustListEntity)}` : ''}`
-    : '<span class="detail-dim">not in any trust list</span>'
+    : `<span class="detail-dim">${esc(t('popup.details.notInTrustList'))}</span>`
 
   const tsaLine = c.hasTSA
-    ? '<span class="tsa-ok">✓ present</span>'
-    : '<span class="detail-dim">absent</span>'
+    ? `<span class="tsa-ok">${esc(t('popup.details.tsaPresent'))}</span>`
+    : `<span class="detail-dim">${esc(t('popup.details.tsaAbsent'))}</span>`
 
   // "no" claimed the file is not AI-generated. What we actually know is
   // narrower: the signer declared nothing. An unsigned file, or one whose
   // manifest omits digitalSourceType, is not evidence of human authorship.
   const aiLine = c.isAIDetected
-    ? '<span class="ai-flag">⚠ declared AI-generated</span>'
-    : '<span class="detail-dim">not declared</span>'
+    ? `<span class="ai-flag">${esc(t('popup.details.aiDeclared'))}</span>`
+    : `<span class="detail-dim">${esc(t('popup.details.aiNotDeclared'))}</span>`
 
   return `
         <dl>
-          <dt>Signer</dt>
-          <dd>${esc(c.signer)}</dd>
-          <dt>Trust list</dt>
+          <dt>${esc(t('popup.details.signer'))}</dt>
+          <dd>${esc(shown(c.signer))}</dd>
+          <dt>${esc(t('popup.details.trustList'))}</dt>
           <dd>${trustLine}</dd>
-          <dt>Certificate</dt>
-          <dd>${c.certIssuer != null ? `issued by <b>${esc(c.certIssuer)}</b>${c.certSubject != null ? ` to <b>${esc(c.certSubject)}</b>` : ''}` : '<span class="detail-dim">no chain</span>'}</dd>
-          <dt>Trusted timestamp</dt>
+          <dt>${esc(t('popup.details.certificate'))}</dt>
+          <dd>${c.certIssuer != null ? (c.certSubject != null ? t('popup.details.issuedByTo.html', { issuer: esc(c.certIssuer), subject: esc(c.certSubject) }) : t('popup.details.issuedBy.html', { issuer: esc(c.certIssuer) })) : `<span class="detail-dim">${esc(t('popup.details.noChain'))}</span>`}</dd>
+          <dt>${esc(t('popup.details.timestamp'))}</dt>
           <dd>${tsaLine}</dd>
-          <dt>AI (declared by signer)</dt>
+          <dt>${esc(t('popup.details.ai'))}</dt>
           <dd>${aiLine}</dd>
-          <dt>Manifests</dt>
-          <dd>${c.manifestCount} · active: <b>${esc(c.activeManifest)}</b></dd>
+          <dt>${esc(t('popup.details.manifests'))}</dt>
+          <dd>${t('popup.details.manifestsValue.html', { count: c.manifestCount, active: esc(shown(c.activeManifest)) })}</dd>
           ${errorsSection}
         </dl>
-        <div class="ingredient-header">Provenance chain</div>
+        <div class="ingredient-header">${esc(t('popup.details.provenance'))}</div>
         <div class="popup-provenance"></div>
-        <div class="ingredient-header">Ingredients (${c.ingredients.length})</div>
+        <div class="ingredient-header">${esc(t('popup.details.ingredients', { count: c.ingredients.length }))}</div>
         ${renderIngredientTree(c.ingredients)}`
 }
 
@@ -615,24 +685,36 @@ function credentialsDetails (c: C2paEntryDetails): string {
  */
 function verdictDetails (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): string {
   const body = r.kind === 'no-credentials'
-    ? `<p>This image carries no embedded Content Credentials. There is no C2PA
-       manifest to check, so nothing about its origin or edit history can be
-       verified. That is the normal state for most images on the web today, and
-       it is not by itself evidence that the image is fake.</p>`
-    : `<p>Verification could not be completed, so this image's Content
-       Credentials are <b>unknown</b>. This is not a finding that the file is
-       unsigned: the check itself failed.</p>
-       <p class="detail-dim">${esc(r.detail ?? 'unknown error')}</p>`
+    ? `<p>${esc(t('popup.details.noCredentials'))}</p>`
+    : `<p>${t('popup.details.unavailable.html')}</p>
+       <p class="detail-dim">${esc(r.detail ?? t('popup.details.unknownError'))}</p>`
 
   return `
         <div class="v-note">${body}</div>
         <dl>
-          <dt>Source</dt>
+          <dt>${esc(t('popup.details.source'))}</dt>
           <dd class="v-source">${esc(r.url)}</dd>
         </dl>`
 }
 
-function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
+/** The last answer for each URL, so the list can be redrawn in a new language. */
+const _payloads = new Map<string, MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD>()
+
+/**
+ * A file name for the row. A name taken from a URL can hold a malformed escape
+ * ("%zz", a cut-off "%E0%A4"), and decodeURIComponent throws on that; a row
+ * must never fail to draw over its own title, so the name is then shown as is.
+ */
+function displayName (name: string): string {
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
+
+/** One result row, not yet in the document. Shared by the page list and the pasted link. */
+function validationRow (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): Element | null {
   // Status icon — same two-tone CR set as the in-page overlay, resolved from
   // the one definition in icon.ts so the popup and the page badge cannot drift.
   const icon = crIconDataUrl(r.status)
@@ -643,7 +725,8 @@ function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
 
   const { text: statusText, cls: statusCls } = statusLabel(r)
   const signer = r.credentials?.signer ?? null
-  const title = `Verifieddit · ${decodeURIComponent(r.name)} · ${statusText}${signer != null && signer !== '(unknown signer)' ? ` (${signer})` : ''}`
+  const name = displayName(r.name)
+  const title = `Verifieddit · ${name} · ${statusText}${signer != null && signer !== '(unknown signer)' ? ` (${signer})` : ''}`
 
   // Unique id so each row's details panel can be toggled independently.
   const rowId = `v-${Math.random().toString(36).slice(2, 9)}`
@@ -651,10 +734,10 @@ function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
 
   const html = `
     <div class="${rowCls}" data-status="${esc(r.status)}" data-kind="${esc(r.kind)}" data-url="${esc(r.url)}" data-title="${esc(title)}">
-      <button class="v-summary" data-target="${rowId}" aria-expanded="false">
+      <button type="button" class="v-summary" data-target="${rowId}" aria-expanded="false">
         <img class="v-status-icon" src="${esc(icon)}" alt="${esc(statusText)}">
         <img class="v-thumb" src="${esc(thumbSrc)}" alt="">
-        <div class="v-name">${esc(decodeURIComponent(r.name))}</div>
+        <div class="v-name">${esc(name)}</div>
         <span class="v-pill ${statusCls}">${esc(statusText)}</span>
         <span class="v-disclosure">▸</span>
       </button>
@@ -663,25 +746,29 @@ function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
       </div>
     </div>
   `
-
-  const validationEntries = document.getElementById('validationEntries')
-  if (validationEntries == null) return
   const wrap = document.createElement('template')
   wrap.innerHTML = html.trim()
-  const node = wrap.content.firstElementChild
-  if (node == null) return
+  return wrap.content.firstElementChild
+}
 
-  const existing = _rows.get(r.url)
-  if (existing != null) {
-    // A later, better answer for a URL we already listed (a popup scan
-    // upgrading an auto-scan placeholder, say) replaces the row in place.
-    existing.replaceWith(node)
+/** Open or close a row's details panel. */
+function setRowOpen (node: Element, open: boolean): void {
+  const btn = node.querySelector<HTMLButtonElement>('.v-summary')
+  const panel = node.querySelector<HTMLElement>('.v-details')
+  if (btn == null || panel == null) return
+  if (open) {
+    panel.removeAttribute('hidden')
+    btn.setAttribute('aria-expanded', 'true')
+    btn.classList.add('is-open')
   } else {
-    validationEntries.appendChild(node)
+    panel.setAttribute('hidden', '')
+    btn.setAttribute('aria-expanded', 'false')
+    btn.classList.remove('is-open')
   }
-  _rows.set(r.url, node)
-  noteEntryRendered()
+}
 
+/** Give a row that is now in the document its diagram and its open/close toggle. */
+function wireRow (node: Element, r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
   // The graph is an object, so it cannot travel in the HTML string above; set
   // it as a property once the element is in the document. No graph means the
   // slot stays empty and the ingredient tree below carries the row, matching
@@ -700,25 +787,176 @@ function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
       diagram.addEventListener(OPEN_IN_TAB_EVENT, openDiagramInTab as EventListener)
       provSlot.appendChild(diagram)
     } else {
-      provSlot.innerHTML = '<div class="ingredient-empty">No provenance graph available</div>'
+      provSlot.innerHTML = `<div class="ingredient-empty">${esc(t('popup.details.noGraph'))}</div>`
     }
   }
   const btn = node.querySelector<HTMLButtonElement>('.v-summary')
   const panel = node.querySelector<HTMLElement>('.v-details')
   if (btn != null && panel != null) {
     btn.addEventListener('click', () => {
-      const open = panel.hasAttribute('hidden') === false
-      if (open) {
-        panel.setAttribute('hidden', '')
-        btn.setAttribute('aria-expanded', 'false')
-        btn.classList.remove('is-open')
-      } else {
-        panel.removeAttribute('hidden')
-        btn.setAttribute('aria-expanded', 'true')
-        btn.classList.add('is-open')
-      }
+      setRowOpen(node, panel.hasAttribute('hidden'))
     })
   }
+}
+
+function addValidationResult (r: MSG_RESPONSE_C2PA_ENTRIES_PAYLOAD): void {
+  _payloads.set(r.url, r)
+  const validationEntries = document.getElementById('validationEntries')
+  if (validationEntries == null) return
+  const node = validationRow(r)
+  if (node == null) return
+
+  const existing = _rows.get(r.url)
+  if (existing != null) {
+    // A later, better answer for a URL we already listed (a popup scan
+    // upgrading an auto-scan placeholder, say) replaces the row in place.
+    existing.replaceWith(node)
+  } else {
+    validationEntries.appendChild(node)
+  }
+  if (existing == null) noteEntryRendered()
+  _rows.set(r.url, node)
+  wireRow(node, r)
+}
+
+/*
+ * Check a link (#169). A phone has no right-click, so the popup takes a link:
+ * pasteCheck.ts decides what is sent and turns the background's answer into the
+ * same entry the page list shows; this part only draws it.
+ */
+
+let _pasteView: PasteView = { kind: 'idle' }
+let _pasteBusy = false
+/** Nothing is written until the stored memory has been read, or an early redraw would erase it. */
+let _pasteRestored = false
+
+function setPasteStatus (text: string, tone: 'busy' | 'error' | null): void {
+  const status = document.getElementById('pasteStatus')
+  if (status == null) return
+  status.textContent = text
+  if (tone == null) status.removeAttribute('data-tone')
+  else status.setAttribute('data-tone', tone)
+}
+
+/**
+ * Keep what was typed and what is shown in storage.session (PASTE_MEMORY_KEY in
+ * pasteCheck.ts), so switching apps to copy a link loses neither. Session
+ * storage is memory only, gone when the browser closes. Where the browser has
+ * none, the popup simply starts empty.
+ */
+function rememberPaste (): void {
+  if (!_pasteRestored) return
+  const input = document.getElementById('pasteInput') as HTMLInputElement | null
+  const memory = { text: input?.value ?? '', view: _pasteView }
+  chrome.storage.session?.set({ [PASTE_MEMORY_KEY]: memory }).catch((error: unknown) => {
+    console.debug('popup: could not keep the pasted link:', error)
+  })
+}
+
+async function restorePaste (input: HTMLInputElement): Promise<void> {
+  try {
+    const stored = await chrome.storage.session?.get(PASTE_MEMORY_KEY).catch(() => undefined)
+    const memory = restorePasteMemory(stored?.[PASTE_MEMORY_KEY])
+    // The reader may have started typing, or a check may have begun, while storage answered.
+    if (memory == null || input.value !== '' || _pasteView.kind !== 'idle') return
+    input.value = memory.text
+    _pasteView = memory.view
+  } finally {
+    _pasteRestored = true
+    drawPasteView()
+  }
+}
+
+function drawPasteView (): void {
+  rememberPaste()
+  const result = document.getElementById('pasteResult')
+  const section = document.getElementById('pasteSection')
+  const button = document.getElementById('pasteButton') as HTMLButtonElement | null
+  const view = _pasteView
+  section?.setAttribute('aria-busy', view.kind === 'busy' ? 'true' : 'false')
+  if (button != null) button.disabled = view.kind === 'busy'
+  result?.replaceChildren()
+
+  switch (view.kind) {
+    case 'idle':
+      setPasteStatus('', null)
+      return
+    case 'busy':
+      setPasteStatus(t('popup.paste.checking', { url: view.url }), 'busy')
+      return
+    case 'refused':
+      // Said again from the text, so it follows a change of language.
+      setPasteStatus(refusalOf(view.text) ?? '', 'error')
+      return
+    case 'failed':
+      setPasteStatus(view.message, 'error')
+      return
+    case 'checked': {
+      setPasteStatus('', null)
+      if (result == null) return
+      const node = validationRow(view.entry)
+      if (node == null) return
+      result.appendChild(node)
+      wireRow(node, view.entry)
+      // The reader asked about this one file, so its details are shown open.
+      setRowOpen(node, true)
+    }
+  }
+}
+
+function showPasteOutcome (text: string, outcome: PasteOutcome): void {
+  switch (outcome.state) {
+    case 'refused':
+      _pasteView = { kind: 'refused', text }
+      break
+    case 'failed':
+      _pasteView = { kind: 'failed', message: outcome.message }
+      break
+    case 'checked':
+      _pasteView = { kind: 'checked', entry: outcome.entry }
+      break
+  }
+  drawPasteView()
+}
+
+async function submitPastedLink (text: string): Promise<void> {
+  // The button is disabled while a check runs, which also stops Enter from
+  // submitting (implicit submission needs an enabled default button); this
+  // guard covers a second submit in the same tick.
+  if (_pasteBusy) return
+  const refusal = refusalOf(text)
+  if (refusal != null) {
+    showPasteOutcome(text, { state: 'refused', message: refusal })
+    return
+  }
+  _pasteBusy = true
+  // Show the address that is actually checked, not the words around it.
+  const picked = pickPastedLink(text)
+  _pasteView = { kind: 'busy', url: picked.ok ? picked.url : text.trim() }
+  drawPasteView()
+  try {
+    // The background's existing verdict path, the one a page scan uses.
+    const outcome = await checkPastedLink(text, { send: async (message) => await chrome.runtime.sendMessage(message) })
+    showPasteOutcome(text, outcome)
+  } finally {
+    _pasteBusy = false
+    if (_pasteView.kind === 'busy') {
+      _pasteView = { kind: 'idle' }
+      drawPasteView()
+    }
+  }
+}
+
+function wirePasteControl (): void {
+  const form = document.getElementById('pasteForm') as HTMLFormElement | null
+  const input = document.getElementById('pasteInput') as HTMLInputElement | null
+  if (form == null || input == null) return
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    void submitPastedLink(input.value)
+  })
+  input.addEventListener('input', rememberPaste)
+  void restorePaste(input)
 }
 
 function createFileInputEventListener (callback: (fileContents: string) => void): (event: Event) => void {
@@ -766,18 +1004,18 @@ async function displayTrustListInfos (): Promise<void> {
     trustListInfo.style.display = 'block'
 
     if (tlis == null || tlis.length === 0) {
-      trustListInfo.innerHTML = '<p class="detail-dim">No trust list loaded. Import a trust anchor above, or trust lists will appear here once the background service worker initialises.</p>'
+      trustListInfo.innerHTML = `<p class="detail-dim">${esc(t('popup.import.noneLoaded'))}</p>`
       return
     }
 
-    let listHtml = '<p><b>Active trust lists</b></p><ul>'
+    let listHtml = `<p><b>${esc(t('popup.import.active'))}</b></p><ul>`
     tlis.forEach((tli, index) => {
       const safeName = esc(tli.name ?? '')
       const safeWebsite = esc(tli.website ?? '')
       const listItem = isWebLink(tli.website)
         ? `<li><a href="${safeWebsite}" target="_blank" rel="noopener">${safeName}</a>`
         : `<li>${safeName}`
-      listHtml += `${listItem} (<a href="#" class="delete-link" data-index="${index}">delete</a>)</li>`
+      listHtml += `${listItem} (<a href="#" class="delete-link" data-index="${index}">${esc(t('popup.import.delete'))}</a>)</li>`
     })
     listHtml += '</ul>'
     trustListInfo.innerHTML = listHtml
@@ -786,7 +1024,7 @@ async function displayTrustListInfos (): Promise<void> {
     if (trustListInfo != null) {
       const p = document.createElement('p')
       p.className = 'validation-errors'
-      p.textContent = `Trust-list lookup failed (service worker may be warming up — reopen the popup). Details: ${String((err as Error).message ?? err)}`
+      p.textContent = t('popup.import.lookupFailed', { error: String((err as Error).message ?? err) })
       trustListInfo.replaceChildren(p)
     }
   }

@@ -23,10 +23,13 @@
 
 import { LitElement, css, html, nothing, svg, type PropertyValues, type TemplateResult } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
+import { repeat } from 'lit/directives/repeat.js'
+import { styleMap } from 'lit/directives/style-map.js'
 import { graphToCsv, nodeToCsv, nodeToText, exportFilename } from './provenanceCsv'
 import { copyText, downloadText } from './exportActions'
 import { isResizeHandlePress } from './nodeResizeHandle'
 import { resolveFullscreenStrategy, type FullscreenStrategy } from './fullscreenStrategy'
+import { t, tPlural, LocaleController, type MessageKey } from './i18n'
 
 import type {
   ProvenanceGraph,
@@ -37,11 +40,12 @@ import {
   NODE_H,
   NODE_W,
   PADDING,
-  computeLayout,
-  edgeEnds,
-  edgeLabelPoints,
+  planDiagram,
+  routeConnectors,
   visibleSubgraph,
-  type Point
+  type Connector,
+  type Point,
+  type Size
 } from './provenanceLayout.js'
 
 /** Toolbar copy is graph-wide; per-node keys are namespaced by node id. */
@@ -66,14 +70,15 @@ const MAX_ZOOM = 1.8
  * so the card reads as tinted paper on the warm off-white canvas, the way the
  * site's status chips do, rather than as a saturated block of colour.
  */
-interface StateStyle { accent: string, bg: string, badgeBg: string, label: string }
+/** label is a message key, looked up at render so a language change shows at once. */
+interface StateStyle { accent: string, bg: string, badgeBg: string, label: MessageKey }
 
 const STATE_STYLES: Record<ProvenanceValidationState, StateStyle> = {
-  current: { accent: '#0284c7', bg: 'rgba(2, 132, 199, 0.07)', badgeBg: 'rgba(2, 132, 199, 0.12)', label: 'Active' },
-  valid: { accent: '#059669', bg: 'rgba(5, 150, 105, 0.07)', badgeBg: 'rgba(5, 150, 105, 0.12)', label: 'Valid' },
-  invalid: { accent: '#be123c', bg: 'rgba(190, 18, 60, 0.07)', badgeBg: 'rgba(190, 18, 60, 0.12)', label: 'Invalid' },
-  unsigned: { accent: '#64748b', bg: 'rgba(100, 116, 139, 0.06)', badgeBg: 'rgba(100, 116, 139, 0.12)', label: 'Unsigned' },
-  assertion: { accent: '#475569', bg: 'rgba(71, 85, 105, 0.05)', badgeBg: 'rgba(71, 85, 105, 0.10)', label: 'Assertion' }
+  current: { accent: '#0284c7', bg: 'rgba(2, 132, 199, 0.07)', badgeBg: 'rgba(2, 132, 199, 0.12)', label: 'diagram.state.active' },
+  valid: { accent: '#059669', bg: 'rgba(5, 150, 105, 0.07)', badgeBg: 'rgba(5, 150, 105, 0.12)', label: 'diagram.state.valid' },
+  invalid: { accent: '#be123c', bg: 'rgba(190, 18, 60, 0.07)', badgeBg: 'rgba(190, 18, 60, 0.12)', label: 'diagram.state.invalid' },
+  unsigned: { accent: '#64748b', bg: 'rgba(100, 116, 139, 0.06)', badgeBg: 'rgba(100, 116, 139, 0.12)', label: 'diagram.state.unsigned' },
+  assertion: { accent: '#475569', bg: 'rgba(71, 85, 105, 0.05)', badgeBg: 'rgba(71, 85, 105, 0.10)', label: 'diagram.state.assertion' }
 }
 
 /**
@@ -84,7 +89,7 @@ const TELEMETRY_STYLE: StateStyle = {
   accent: '#b45309',
   bg: 'rgba(180, 83, 9, 0.07)',
   badgeBg: 'rgba(180, 83, 9, 0.13)',
-  label: 'Telemetry'
+  label: 'diagram.state.telemetry'
 }
 
 function styleFor (node: ProvenanceNode): StateStyle {
@@ -105,6 +110,8 @@ export class C2paProvenanceGraph extends LitElement {
    */
   @property({ attribute: 'fullscreen-mode' }) fullscreenMode?: string
 
+  private readonly _locale = new LocaleController(this)
+
   /** Ids whose detail panel and child nodes are revealed. */
   @state() private readonly expanded = new Set<string>()
   @state() private zoom = 1
@@ -121,14 +128,28 @@ export class C2paProvenanceGraph extends LitElement {
 
   private dragOrigin: (Point & { panX: number, panY: number }) | null = null
   /**
-   * Per-node displacement from the computed layout, in layout pixels.
-   *
-   * The layout is a fixed-height grid, but an expanded node grows well past
-   * NODE_H and lands on top of its neighbours, so the reading order the layout
-   * establishes is exactly what the user needs to break by hand. Mutated in
-   * place and paired with `revision++`, the same way `expanded` is.
+   * Per-node displacement from the computed layout, in layout pixels: where
+   * the user dragged a box. The layout itself never overlaps (it re-flows
+   * around expanded and resized boxes, see `nodeSizes`), so this is purely the
+   * user's own arrangement. Mutated in place and paired with `revision++`, the
+   * same way `expanded` is.
    */
   private readonly nodeOffsets = new Map<string, Point>()
+  /**
+   * Outer size of each box as the browser drew it, fed to the layout so a
+   * column re-flows when a box is expanded, resized by hand, or has a title
+   * that wraps (#192 criterion 9). Measured by `nodeObserver`; layout pixels,
+   * unaffected by the zoom transform.
+   */
+  private readonly nodeSizes = new Map<string, Size>()
+  private nodeObserver: ResizeObserver | null = null
+  private readonly observedNodes = new Set<HTMLElement>()
+  /**
+   * True while the view is where fit() put it. A box changing size then refits
+   * (the first measurement after a graph is drawn, a language change); once
+   * the user zooms, pans, drags or expands, the view is theirs and stays put.
+   */
+  private autoFitted = false
   private nodeDrag: { id: string, pointerX: number, pointerY: number, originX: number, originY: number } | null = null
   /** Un-displaced layout of the current view, kept so a drag can clamp against it. */
   private layoutPositions = new Map<string, Point>()
@@ -148,7 +169,9 @@ export class C2paProvenanceGraph extends LitElement {
      * with 1px borders and whitespace, so the diagram does too. */
     .frame {
       position: relative;
-      height: 360px;
+      /* The verify pop-up sets a shorter frame so the diagram fits its view
+       * without a second scrollbar around its own pan and zoom (#192). */
+      height: var(--pg-frame-height, 360px);
       min-height: 220px;
       margin: 8px 0 4px;
       border: 1px solid rgba(15, 23, 42, 0.12);
@@ -202,7 +225,13 @@ export class C2paProvenanceGraph extends LitElement {
 
     .node {
       position: absolute;
+      /* border-box, so the painted card is exactly the NODE_W by NODE_H the
+       * layout reserves and its lines start on its edge. As content-box the
+       * padding and border added 20px the layout never knew about, and every
+       * line began inside the card, at the expand arrow (#192). */
+      box-sizing: border-box;
       width: ${NODE_W}px;
+      min-height: ${NODE_H}px;
       border: 1px solid;
       border-radius: 9px;
       padding: 8px 9px;
@@ -225,12 +254,10 @@ export class C2paProvenanceGraph extends LitElement {
       cursor: pointer;
     }
 
-    /* An expanded node grows past its laid-out NODE_H, so it overlaps whatever
-     * the layout put below or beside it. This is the one place glass earns its
-     * keep: the panel genuinely floats over the graph, so blurring what is
-     * behind it is functional, not decoration. Without it the covered node
-     * showed through the per-kind translucent tint and two layers of text sat
-     * at the same coordinates, both unreadable.
+    /* An expanded node is measured and the layout re-flows around it, so it
+     * no longer lands on its neighbours. It can still be dragged over one by
+     * hand, and for one frame between growing and being measured it may sit
+     * over the box below; the frost keeps the two layers of text apart then.
      *
      * ::before carries the frost inside the expanded node's own stacking
      * context: behind the kind tint so the tint still reads, in front of every
@@ -238,8 +265,9 @@ export class C2paProvenanceGraph extends LitElement {
     .node.expanded {
       z-index: 5;
       /* Drag the corner to size a node around a long claim generator or a
-       * deep assertion list. min-width keeps it from collapsing below the
-       * column width the layout reserved. */
+       * deep assertion list; the layout measures the new size and moves the
+       * rest of the diagram out of its way. min-width keeps it from
+       * collapsing below the column width the layout reserved. */
       resize: both;
       overflow: auto;
       min-width: ${NODE_W}px;
@@ -359,16 +387,26 @@ export class C2paProvenanceGraph extends LitElement {
     .empty { font-size: 11px; font-style: italic; color: #64748b; }
 
     /* ── Controls ──────────────────────────────────────────────────── */
+    /* Wraps instead of squeezing: seven buttons with German, French or
+     * Portuguese labels are wider than the 372px verify panel, and a
+     * non-wrapping row pushed them over one another (#192). max-width keeps the
+     * bar inside the frame, so a second row forms from the right. */
     .controls {
       position: absolute;
       top: 8px;
       right: 8px;
+      max-width: calc(100% - 16px);
       display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
       gap: 4px;
       z-index: 10;
     }
 
     .controls button {
+      /* Never narrower than its label, never broken across two lines. */
+      flex: none;
+      white-space: nowrap;
       display: inline-flex;
       align-items: center;
       gap: 4px;
@@ -421,7 +459,7 @@ export class C2paProvenanceGraph extends LitElement {
     .legend { display: flex; flex-wrap: wrap; gap: 8px; }
     .legend span { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; color: #64748b; }
 
-    .hint { font-size: 9px; color: #64748b; white-space: nowrap; }
+    .hint { font-size: 9px; color: #64748b; overflow-wrap: anywhere; }
 
     @media (prefers-reduced-motion: reduce) {
       .toggle svg { transition: none; }
@@ -432,6 +470,9 @@ export class C2paProvenanceGraph extends LitElement {
     super.connectedCallback()
     window.addEventListener('keydown', this.handleKey)
     document.addEventListener('fullscreenchange', this.syncFullscreen)
+    // disconnectedCallback drops the observers; a re-attached element needs a
+    // render for updated() to put them back.
+    this.requestUpdate()
   }
 
   /**
@@ -439,24 +480,73 @@ export class C2paProvenanceGraph extends LitElement {
    *
    * Entering real full screen settles asynchronously: `fullscreenchange` fires
    * before the UA has resized the element, so the single rAF in `updated()`
-   * measured the OLD 300px box and left the graph at its small-canvas scale —
+   * measured the OLD 300px box and left the graph at its small-canvas scale:
    * "full screen doesn't fit". Observing the frame is the reliable trigger, and
    * it covers the user dragging the frame's resize handle for free.
+   *
+   * Attached from updated(), not once in firstUpdated(): the frame only exists
+   * once there is a graph to draw, so an element first rendered empty, or
+   * detached and re-attached, used to have no observer at all and never refit
+   * on entering full screen.
    */
   private frameObserver: ResizeObserver | null = null
+  private observedFrame: Element | null = null
+  private lastFrameSize = { width: 0, height: 0 }
 
-  protected firstUpdated (): void {
-    const frame = this.shadowRoot?.querySelector('.frame')
-    if (frame == null) return
-    let last = 0
-    this.frameObserver = new ResizeObserver((entries) => {
-      const w = Math.round(entries[0]?.contentRect.width ?? 0)
+  private observeFrame (): void {
+    const frame = this.renderRoot.querySelector('.frame')
+    if (frame == null || frame === this.observedFrame) return
+    this.frameObserver ??= new ResizeObserver((entries) => {
+      const rect = entries[entries.length - 1]?.contentRect
+      if (rect == null) return
+      const width = Math.round(rect.width)
+      const height = Math.round(rect.height)
       // Ignore sub-pixel churn; only refit on a real change of canvas size.
-      if (Math.abs(w - last) < 8) return
-      last = w
+      // Height counts too: a full-screen transition can settle the width
+      // before the height, and a fit against the half-grown height is wrong.
+      if (Math.abs(width - this.lastFrameSize.width) < 8 && Math.abs(height - this.lastFrameSize.height) < 8) return
+      this.lastFrameSize = { width, height }
       requestAnimationFrame(() => { this.fit() })
     })
+    if (this.observedFrame != null) this.frameObserver.unobserve(this.observedFrame)
     this.frameObserver.observe(frame)
+    this.observedFrame = frame
+  }
+
+  /** Measures every drawn box (see `nodeSizes`); boxes that left the DOM are let go. */
+  private observeNodes (): void {
+    this.nodeObserver ??= new ResizeObserver(this.onNodesResized)
+    for (const el of this.observedNodes) {
+      if (!el.isConnected) { this.nodeObserver.unobserve(el); this.observedNodes.delete(el) }
+    }
+    for (const el of Array.from(this.renderRoot.querySelectorAll<HTMLElement>('.node[data-node-id]'))) {
+      if (this.observedNodes.has(el)) continue
+      this.nodeObserver.observe(el)
+      this.observedNodes.add(el)
+    }
+  }
+
+  private readonly onNodesResized = (entries: ResizeObserverEntry[]): void => {
+    let changed = false
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement
+      const id = el.dataset.nodeId
+      if (id == null || !el.isConnected) continue
+      // Border box, which is what the layout reserves. Layout pixels: the
+      // viewport's scale transform does not change it.
+      const box = entry.borderBoxSize?.[0]
+      const w = box?.inlineSize ?? el.offsetWidth
+      const h = box?.blockSize ?? el.offsetHeight
+      // A box in a hidden view measures 0x0; keep its last real size.
+      if (w === 0 && h === 0) continue
+      const prev = this.nodeSizes.get(id)
+      if (prev != null && Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5) continue
+      this.nodeSizes.set(id, { w, h })
+      changed = true
+    }
+    if (!changed) return
+    this.revision++
+    if (this.autoFitted) requestAnimationFrame(() => { this.fit() })
   }
 
   disconnectedCallback (): void {
@@ -464,6 +554,10 @@ export class C2paProvenanceGraph extends LitElement {
     document.removeEventListener('fullscreenchange', this.syncFullscreen)
     this.frameObserver?.disconnect()
     this.frameObserver = null
+    this.observedFrame = null
+    this.nodeObserver?.disconnect()
+    this.nodeObserver = null
+    this.observedNodes.clear()
     // A pending flash would fire setState on a detached element.
     if (this.copiedTimer != null) {
       clearTimeout(this.copiedTimer)
@@ -554,10 +648,20 @@ export class C2paProvenanceGraph extends LitElement {
    * before the new graph is laid out rather than after it has been drawn.
    */
   protected willUpdate (changed: PropertyValues): void {
-    if (changed.has('graph')) this.nodeOffsets.clear()
+    if (changed.has('graph')) {
+      this.nodeOffsets.clear()
+      // Sizes belong to one graph's boxes for the same reason. A box element
+      // kept across the change (same id) reports its size only when it
+      // changes, so every box is observed afresh: observe() always reports once.
+      this.nodeSizes.clear()
+      for (const el of this.observedNodes) this.nodeObserver?.unobserve(el)
+      this.observedNodes.clear()
+    }
   }
 
   protected updated (changed: PropertyValues): void {
+    this.observeFrame()
+    this.observeNodes()
     const frameResized = changed.has('fullscreen')
     if (this.graph !== this.fittedGraph || frameResized) {
       this.fittedGraph = this.graph
@@ -576,8 +680,21 @@ export class C2paProvenanceGraph extends LitElement {
   }
 
   private toggleNode (id: string): void {
-    if (this.expanded.has(id)) this.expanded.delete(id)
-    else this.expanded.add(id)
+    if (this.expanded.has(id)) {
+      this.expanded.delete(id)
+      // The UA resizer writes the size it was dragged to as inline width and
+      // height. A collapsed box has no resizer to undo that, so drop it here
+      // and the box returns to its collapsed size (and is measured at it).
+      for (const el of Array.from(this.renderRoot.querySelectorAll<HTMLElement>('.node[data-node-id]'))) {
+        if (el.dataset.nodeId !== id) continue
+        el.style.removeProperty('width')
+        el.style.removeProperty('height')
+      }
+    } else {
+      this.expanded.add(id)
+    }
+    // Reading detail is the user's own view; a re-measure must not refit it.
+    this.autoFitted = false
     this.revision++
   }
 
@@ -594,6 +711,7 @@ export class C2paProvenanceGraph extends LitElement {
 
   private zoomBy (factor: number): void {
     this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.zoom * factor))
+    this.autoFitted = false
   }
 
   /**
@@ -625,6 +743,7 @@ export class C2paProvenanceGraph extends LitElement {
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(fw / cw, fh / ch)))
     this.zoom = zoom
     this.pan = { x: (fw - cw * zoom) / 2, y: (fh - ch * zoom) / 2 }
+    this.autoFitted = true
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
@@ -662,7 +781,12 @@ export class C2paProvenanceGraph extends LitElement {
         clientX: event.clientX,
         clientY: event.clientY,
         zoom: this.zoom
-      })) return
+      })) {
+        // The reader is sizing a box by hand: stop refitting, or each tick of the
+        // drag rescales the view under the pointer and the box runs away from it.
+        this.autoFitted = false
+        return
+      }
 
       const id = nodeEl.dataset.nodeId
       if (id == null) return
@@ -692,11 +816,13 @@ export class C2paProvenanceGraph extends LitElement {
         x: base != null ? Math.max(-base.x, dx) : dx,
         y: base != null ? Math.max(-base.y, dy) : dy
       })
+      this.autoFitted = false
       this.revision++
       return
     }
 
     if (this.dragOrigin == null) return
+    this.autoFitted = false
     this.pan = {
       x: this.dragOrigin.panX + (event.clientX - this.dragOrigin.x),
       y: this.dragOrigin.panY + (event.clientY - this.dragOrigin.y)
@@ -712,32 +838,38 @@ export class C2paProvenanceGraph extends LitElement {
   render (): TemplateResult {
     const graph = this.graph
     if (graph == null || graph.nodes.length === 0) {
-      return html`<p class="empty">No provenance chain to draw.</p>`
+      return html`<p class="empty">${t('diagram.empty')}</p>`
     }
 
     // `revision` is read so Lit re-renders when the expanded Set mutates.
     void this.revision
 
     const view = visibleSubgraph(graph, this.expanded)
-    const layout = computeLayout(view)
-    this.layoutPositions = layout
+    // Measured sizes in, so an expanded or hand-resized box pushes its column
+    // apart instead of covering the boxes below it (#192 criterion 9).
+    const plan = planDiagram(view, this.nodeSizes)
+    this.layoutPositions = plan.positions
 
-    // Hand-placed nodes displace the computed layout. Edges read from the same
-    // merged map, so a dragged node keeps its connections rather than leaving
-    // its arrows behind at the layout position.
+    // Hand-placed nodes displace the computed layout. Connectors are routed on
+    // the same merged map, so a dragged node keeps its connections rather than
+    // leaving its arrows behind at the layout position. Waypoints (the empty
+    // slots a long line passes through) are not draggable and keep their place.
     const positions = new Map<string, Point>()
-    for (const [id, p] of layout) {
+    for (const [id, p] of plan.positions) {
       const offset = this.nodeOffsets.get(id)
       positions.set(id, offset == null ? p : { x: p.x + offset.x, y: p.y + offset.y })
     }
+    const connectors = routeConnectors(plan, positions)
 
-    const labelPoints = edgeLabelPoints(view, positions)
-
+    // Content bounds from each box's real size. With the default size here, a
+    // box wider or taller than NODE_W by NODE_H ran past what fit() centred,
+    // leaving the diagram off-centre to the right and its last column clipped.
     let maxX = 0
     let maxY = 0
-    for (const p of positions.values()) {
-      maxX = Math.max(maxX, p.x + NODE_W)
-      maxY = Math.max(maxY, p.y + NODE_H)
+    for (const [id, p] of positions) {
+      const size = plan.sizes.get(id)
+      maxX = Math.max(maxX, p.x + (size?.w ?? NODE_W))
+      maxY = Math.max(maxY, p.y + (size?.h ?? NODE_H))
     }
     const width = maxX + PADDING
     const height = maxY + PADDING
@@ -768,49 +900,49 @@ export class C2paProvenanceGraph extends LitElement {
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"></path>
               </marker>
             </defs>
-            ${view.edges.map((edge) => this.renderEdge(positions.get(edge.source), positions.get(edge.target), edge.label, labelPoints.get(edge.id)))}
+            ${connectors.map((c) => this.renderConnector(c))}
           </svg>
-          ${view.nodes.map((node) => this.renderNode(node, positions.get(node.id), (childCount.get(node.id) ?? 0) > 0))}
+          ${repeat(view.nodes, (node) => node.id, (node) => this.renderNode(node, positions.get(node.id), (childCount.get(node.id) ?? 0) > 0))}
         </div>
 
         <div class="controls">
-          <button type="button" title="Zoom out" aria-label="Zoom out" @click=${() => { this.zoomBy(1 / 1.2) }}>−</button>
-          <button type="button" title="Reset view" aria-label="Reset view" @click=${() => { this.fit() }}>Fit</button>
+          <button type="button" title=${t('diagram.zoomOut')} aria-label=${t('diagram.zoomOut')} @click=${() => { this.zoomBy(1 / 1.2) }}>−</button>
+          <button type="button" title=${t('diagram.resetView')} aria-label=${t('diagram.resetView')} @click=${() => { this.fit() }}>${t('diagram.fit')}</button>
           ${this.nodeOffsets.size > 0
             ? html`<button
                 type="button"
-                title="Undo hand placement and return every node to the computed layout"
-                aria-label="Reset layout"
+                title=${t('diagram.resetLayout.title')}
+                aria-label=${t('diagram.resetLayout')}
                 @click=${() => { this.resetLayout() }}
-              >Reset layout</button>`
+              >${t('diagram.resetLayout')}</button>`
             : nothing}
-          <button type="button" title="Zoom in" aria-label="Zoom in" @click=${() => { this.zoomBy(1.2) }}>+</button>
+          <button type="button" title=${t('diagram.zoomIn')} aria-label=${t('diagram.zoomIn')} @click=${() => { this.zoomBy(1.2) }}>+</button>
           <button
             type="button"
             class=${this.copiedKey === GRAPH_COPY_KEY ? 'done' : ''}
-            title="Copy the whole provenance chain to the clipboard as CSV"
-            aria-label="Copy provenance chain as CSV"
+            title=${t('diagram.copyGraph.title')}
+            aria-label=${t('diagram.copyGraph.label')}
             @click=${() => { void this.copyGraph(view) }}
-          >${this.copiedKey === GRAPH_COPY_KEY ? 'Copied' : 'Copy'}</button>
+          >${this.copiedKey === GRAPH_COPY_KEY ? t('diagram.copied') : t('diagram.copy')}</button>
           <button
             type="button"
-            title="Download the whole provenance chain as a CSV file"
-            aria-label="Export provenance chain as CSV"
+            title=${t('diagram.exportGraph.title')}
+            aria-label=${t('diagram.exportGraph.label')}
             @click=${() => { this.downloadGraph(view) }}
           >CSV</button>
           <button
             type="button"
             aria-pressed=${this.fullscreen ? 'true' : 'false'}
-            title=${this.fullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
+            title=${this.fullscreen ? t('diagram.exitFullscreen.title') : t('diagram.fullscreen')}
             @click=${this.toggleFullscreen}
-          >${this.fullscreen ? 'Exit' : 'Full screen'}</button>
+          >${this.fullscreen ? t('diagram.exit') : t('diagram.fullscreen')}</button>
         </div>
 
       </div>
 
       <div class="footer">
         ${this.renderLegend(view)}
-        <span class="hint">drag a node to move it · drag the canvas to pan · scroll to zoom · ▸ expands a node</span>
+        <span class="hint">${t('diagram.hint')}</span>
       </div>
     `
   }
@@ -863,7 +995,8 @@ export class C2paProvenanceGraph extends LitElement {
     const seen = new Map<string, StateStyle>()
     for (const n of view.nodes) {
       const style = styleFor(n)
-      if (!seen.has(style.label)) seen.set(style.label, style)
+      const label = t(style.label)
+      if (!seen.has(label)) seen.set(label, style)
     }
     return html`
       <div class="legend">
@@ -874,21 +1007,15 @@ export class C2paProvenanceGraph extends LitElement {
     `
   }
 
-  private renderEdge (from: Point | undefined, to: Point | undefined, label: string, labelAt: Point | undefined): TemplateResult | typeof nothing {
-    if (from == null || to == null) return nothing
-    // Edges leave the source's right edge and enter the target's left edge —
-    // the same left-to-right generation flow the sites draw.
-    const { x1, y1, x2, y2 } = edgeEnds(from, to)
-    const midX = (x1 + x2) / 2
-    return svg`
-      <path d="M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}"
-            stroke="#cbd5e1" stroke-width="1.5" fill="none"
-            stroke-linecap="round" marker-end="url(#pg-arrow)" opacity="0.85"></path>
-      ${label !== '' && labelAt != null
-        ? svg`<text x="${labelAt.x}" y="${labelAt.y - 5}" text-anchor="middle" font-size="10" fill="#64748b"
-                    stroke="#fafaf7" stroke-width="3" paint-order="stroke">${label}</text>`
-        : nothing}
-    `
+  /**
+   * One group of lines, at right angles on its shared trunk (#192). The
+   * relationship is written inside the source's own box, never on a line.
+   */
+  private renderConnector (c: Connector): TemplateResult {
+    return svg`${c.segments.map((s) => svg`
+      <path d="M ${s.x1} ${s.y1} L ${s.x2} ${s.y2}"
+            stroke="#cbd5e1" stroke-width="1.5" fill="none" stroke-linecap="square"
+            marker-end=${s.arrow === true ? 'url(#pg-arrow)' : nothing} opacity="0.85"></path>`)}`
   }
 
   private renderNode (node: ProvenanceNode, pos: Point | undefined, hasChildren: boolean): TemplateResult | typeof nothing {
@@ -898,19 +1025,23 @@ export class C2paProvenanceGraph extends LitElement {
     const isAssertion = node.kind === 'assertion' || node.kind === 'sensor'
     const detailId = `pg-detail-${node.id}`
 
+    // styleMap, not a style attribute: it sets only the properties it owns, so
+    // the inline width and height the UA resizer writes on an expanded box
+    // survive the re-render that moves the box when its column re-flows. A
+    // whole-attribute binding rewrote them and snapped the box back mid-drag.
     return html`
       <div
         class="node ${isExpanded ? 'expanded' : ''} ${node.isActive ? 'active' : ''}"
         data-node-id=${node.id}
-        style="left:${pos.x}px; top:${pos.y}px; border-color:${style.accent}; background:${style.bg}"
+        style=${styleMap({ left: `${pos.x}px`, top: `${pos.y}px`, 'border-color': style.accent, background: style.bg })}
       >
         <div class="node-head">
           <div class="node-main">
-            <h4 class="node-title" title=${node.title ?? node.label}>${node.label}</h4>
+            <h4 class="node-title" title=${node.title ?? nodeLabel(node)}>${nodeLabel(node)}</h4>
             <div class="chips">
-              ${node.formatLabel !== '' ? html`<span class="chip">${node.formatLabel}</span>` : nothing}
+              ${node.formatLabel !== '' ? html`<span class="chip">${formatChip(node.formatLabel)}</span>` : nothing}
               <span class="badge" style="background:${style.badgeBg}; color:${style.accent}">
-                <i class="dot" style="background:${style.accent}"></i>${node.isActive ? 'Active' : style.label}
+                <i class="dot" style="background:${style.accent}"></i>${node.isActive ? t('diagram.state.active') : t(style.label)}
               </span>
             </div>
             ${node.relationship != null && node.relationship !== ''
@@ -918,7 +1049,7 @@ export class C2paProvenanceGraph extends LitElement {
               : nothing}
             ${hasChildren
               ? html`<p class="children-hint">
-                  ${isExpanded ? '▾ ' : '▸ '}${node.ingredientCount} sensor${node.ingredientCount === 1 ? '' : 's'}${isExpanded ? '' : ' — click to reveal'}
+                  ${isExpanded ? '▾ ' : '▸ '}${tPlural(isExpanded ? 'diagram.sensors' : 'diagram.sensorsReveal', node.ingredientCount)}
                 </p>`
               : nothing}
           </div>
@@ -927,7 +1058,7 @@ export class C2paProvenanceGraph extends LitElement {
             class="toggle"
             aria-expanded=${isExpanded ? 'true' : 'false'}
             aria-controls=${detailId}
-            aria-label="${isExpanded ? 'Collapse' : 'Expand'} details for ${node.label}"
+            aria-label=${t(isExpanded ? 'diagram.collapseDetails' : 'diagram.expandDetails', { label: nodeLabel(node) })}
             @click=${() => { this.toggleNode(node.id) }}
           >
             <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -950,31 +1081,31 @@ export class C2paProvenanceGraph extends LitElement {
           <button
             type="button"
             class=${this.copiedKey === copyKey ? 'done' : ''}
-            title="Copy this step's details to the clipboard as text"
-            aria-label=${`Copy details for ${node.label}`}
+            title=${t('diagram.copyNode.title')}
+            aria-label=${t('diagram.copyNode.label', { label: nodeLabel(node) })}
             @click=${(e: Event) => { e.stopPropagation(); void this.copyNode(node, copyKey, 'text') }}
-          >${this.copiedKey === copyKey ? 'Copied' : 'Copy'}</button>
+          >${this.copiedKey === copyKey ? t('diagram.copied') : t('diagram.copy')}</button>
           <button
             type="button"
-            title="Download this step's details as a CSV file"
-            aria-label=${`Export details for ${node.label} as CSV`}
+            title=${t('diagram.exportNode.title')}
+            aria-label=${t('diagram.exportNode.label', { label: nodeLabel(node) })}
             @click=${(e: Event) => { e.stopPropagation(); this.downloadNode(node) }}
           >CSV</button>
         </div>
         ${node.signer != null
           ? html`
-              ${row('Issuer', node.signer.issuer)}
-              ${row('Algorithm', node.signer.alg)}
-              ${row('Signed', node.signer.time)}
+              ${row(t('diagram.row.issuer'), node.signer.issuer)}
+              ${row(t('diagram.row.algorithm'), node.signer.alg)}
+              ${row(t('diagram.row.signed'), node.signer.time)}
             `
           : nothing}
 
-        ${row('Claim generator', node.claimGenerator)}
+        ${row(t('diagram.row.claimGenerator'), node.claimGenerator)}
 
         ${node.assertions.length > 0
           ? html`
               <div class="row">
-                <span class="row-k">Assertions (${node.assertions.length})</span>
+                <span class="row-k">${t('diagram.row.assertions', { count: node.assertions.length })}</span>
                 <ul class="assertion-list">
                   ${node.assertions.map((a) => html`<li>${a}</li>`)}
                 </ul>
@@ -986,7 +1117,7 @@ export class C2paProvenanceGraph extends LitElement {
           ? html`
               <div class="row">
                 <span class="row-k">
-                  ${node.isTelemetry === true ? 'Telemetry data' : 'Assertion data'}${node.dataKind != null ? ` · ${node.dataKind}` : ''}
+                  ${node.isTelemetry === true ? t('diagram.row.telemetryData') : t('diagram.row.assertionData')}${node.dataKind != null ? ` · ${node.dataKind}` : ''}
                 </span>
                 ${fields.length > 0
                   ? html`<dl class="fields">
@@ -994,7 +1125,7 @@ export class C2paProvenanceGraph extends LitElement {
                         <div class="field"><dt>${f.key}</dt><dd>${f.value}</dd></div>
                       `)}
                     </dl>`
-                  : html`<span class="empty">No structured data</span>`}
+                  : html`<span class="empty">${t('diagram.row.noData')}</span>`}
               </div>
             `
           : nothing}
@@ -1002,21 +1133,49 @@ export class C2paProvenanceGraph extends LitElement {
         ${node.validationStatus.length > 0
           ? html`
               <div class="failures">
-                <span class="failures-title">Validation failures</span>
+                <span class="failures-title">${t('diagram.failures')}</span>
                 <ul>
                   ${node.validationStatus.map((v) => html`
-                    <li><code>${v.code}</code>${v.explanation != null && v.explanation !== '' ? ` — ${v.explanation}` : ''}</li>
+                    <li><code>${v.code}</code>${v.explanation != null && v.explanation !== '' ? ` – ${v.explanation}` : ''}</li>
                   `)}
                 </ul>
               </div>
             `
           : nothing}
 
-        ${!isAssertion && node.ingredientCount > 0 ? row('Ingredients', String(node.ingredientCount)) : nothing}
-        ${!isAssertion ? row('Instance ID', node.instanceId) : nothing}
+        ${!isAssertion && node.ingredientCount > 0 ? row(t('diagram.row.ingredients'), String(node.ingredientCount)) : nothing}
+        ${!isAssertion ? row(t('diagram.row.instanceId'), node.instanceId) : nothing}
       </div>
     `
   }
+}
+
+/*
+ * The graph keeps its English fallbacks and tokens because the CSV export reads
+ * the same objects and must stay machine-stable. These turn them into the
+ * reader's words at render time only. The C2PA relationship token itself
+ * (parentOf, componentOf) is shown as written, like every other C2PA field.
+ */
+const FORMAT_CHIPS: Record<string, MessageKey> = {
+  TELEMETRY: 'diagram.chip.telemetry',
+  ASSERTION: 'diagram.chip.assertion',
+  SENSOR: 'diagram.chip.sensor'
+}
+
+function formatChip (label: string): string {
+  const key = FORMAT_CHIPS[label]
+  return key != null ? t(key) : label
+}
+
+/** The builder's own fallback names (provenanceGraph.ts), never a title from the file. */
+function nodeLabel (node: ProvenanceNode): string {
+  if (node.title == null || node.title === '') {
+    if (node.label === 'This file') return t('diagram.node.thisFile')
+    if (node.label === 'Manifest') return t('diagram.node.manifest')
+    const m = /^Ingredient (\d+)$/.exec(node.label)
+    if (m != null) return t('diagram.node.ingredient', { n: m[1] })
+  }
+  return node.label
 }
 
 /** A labelled key/value row, rendered only when the value is present. */

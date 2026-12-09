@@ -16,10 +16,11 @@
  * verified, a four-point spark for AI-made, a triangle for an unknown signer, a
  * cross for changed. The indicators stay where they are.
  *
- * Free of imports and side effects: the content script, the popup and the tests
- * all use it. The art and its plain-language explanation live together so they
+ * Free of side effects: the content script, the popup and the tests all use
+ * it. Its one import is the light i18n module, for the legend's words. The art and its plain-language explanation live together so they
  * cannot drift apart. Designs: art/badges.pen, "Badge system v3".
  */
+import { t } from './i18n'
 
 export const COLOURS = {
   green: '#3DBE5A',
@@ -61,6 +62,48 @@ const VERDICTS: Record<Verdict, string> = {
   triangle: '<path d="M12 4l9 16H3z"/>',
   cross: '<path d="M6 6l12 12"/><path d="M18 6L6 18"/>'
 }
+
+/** The no-credentials slash, on the badge's 41-unit grid. */
+const SLASH = 'M6 6L31 31'
+
+/*
+ * Origin glyphs (#192): how the credential says the content came to exist.
+ * Same 24-unit stroke grammar as the verdicts and indicators above, so the
+ * panel speaks the badge's one icon language. None of these is a verdict, and
+ * AI is not among them: AI-made is the spark, above.
+ */
+type OriginGlyph = 'camera' | 'film' | 'screen' | 'pen' | 'layers' | 'palette' | 'code'
+
+const ORIGIN_GLYPHS: Record<OriginGlyph, string> = {
+  camera: '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/>',
+  film: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  screen: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8"/><path d="M12 16v4"/>',
+  pen: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-1 2-2s-1-2 0-3 2-1 3-1h1a3 3 0 0 0 3-3c0-5-4-9-9-9z"/><path d="M7.5 11h.01"/><path d="M10.5 7h.01"/><path d="M15 7.5h.01"/>',
+  code: '<path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/>'
+}
+
+/*
+ * Relationship and control glyphs (#192): how a source came into the file, and
+ * the one control mark (the tree's disclosure chevron). Same grammar again.
+ *   parent     the file this one was made from: a line branching off a trunk
+ *   component  a part placed into the file: a square with a plus
+ *   input      something read to make the file: an arrow into a bar
+ *   relation   any other relationship the credential names: an open ring
+ */
+type PanelGlyph = 'parent' | 'component' | 'input' | 'relation' | 'chevron'
+
+const PANEL_GLYPHS: Record<PanelGlyph, string> = {
+  parent: '<circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5V12a5 5 0 0 0 5 5h4.5"/><path d="M6 12v9"/>',
+  component: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8.5v7"/><path d="M8.5 12h7"/>',
+  input: '<path d="M3 12h12"/><path d="M11 8l4 4-4 4"/><path d="M20 5v14"/>',
+  relation: '<circle cx="12" cy="12" r="5.5"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>'
+}
+
+/** Every shape the panel may draw beside a word (#192). All of them live in this file. */
+export type MarkShape = Verdict | 'lock' | 'recover' | 'question' | 'slash' | OriginGlyph | PanelGlyph
 
 function verdictOf (status: BadgeStatus): Verdict | null {
   if (status === 'success' || status === 'success-durable' || status === 'stripped') return 'check'
@@ -130,7 +173,7 @@ function iconOnlySvg (status: BadgeStatus): string {
     const place = glyph != null ? 'translate(4.5 11.5) scale(0.78)' : 'translate(7.5 8) scale(0.875)'
     parts.push(`<g data-verdict="${verdict}" transform="${place}" fill="none" stroke="#000000" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">${VERDICTS[verdict]}</g>`)
   }
-  if (status === 'no-credentials') parts.push('<path data-part="slash" fill="none" stroke="#000000" stroke-width="3" stroke-linecap="round" d="M6 6L31 31"/>')
+  if (status === 'no-credentials') parts.push(`<path data-part="slash" fill="none" stroke="#000000" stroke-width="3" stroke-linecap="round" d="${SLASH}"/>`)
   if (glyph != null) parts.push(`<g data-part="indicator">${INDICATOR_DISC}${strokeGlyph(glyph, 25, 4, 0.5, 2.8)}</g>`)
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 41 41">${parts.join('')}</svg>`
 }
@@ -145,7 +188,7 @@ export function badgeSvg (status: BadgeStatus, opts: BadgeOptions = {}): string 
     `<path data-part="pin" fill="${FILL[status]}" stroke="${none ? COLOURS.slash : '#000000'}" stroke-width="${none ? 2.2 : 1.6}" d="${PIN}"/>`
   ]
   if (!small) parts.push(`<path data-part="cr" fill="#000000" d="${CR}"/>`)
-  if (none) parts.push(`<path data-part="slash" fill="none" stroke="${COLOURS.slash}" stroke-width="3" stroke-linecap="round" d="M6 6L31 31"/>`)
+  if (none) parts.push(`<path data-part="slash" fill="none" stroke="${COLOURS.slash}" stroke-width="3" stroke-linecap="round" d="${SLASH}"/>`)
   if (glyph != null) {
     parts.push(small
       ? `<g data-part="indicator">${strokeGlyph(glyph, 9, 9, 0.75, 2.8)}</g>`
@@ -158,30 +201,32 @@ export function badgeDataUrl (status: BadgeStatus, opts: BadgeOptions = {}): str
   return `data:image/svg+xml;utf8,${encodeURIComponent(badgeSvg(status, opts))}`
 }
 
-const LOCK = ' The lock means a public copy of the label exists, so it can be found again if someone removes it from the file.'
-
-const EXPLAIN: Record<BadgeStatus, { title: string, text: string }> = {
-  success: { title: 'Checked and trusted', text: 'A known, trusted source signed this file, and it has not changed since.' },
-  'success-durable': { title: 'Checked, trusted, and backed up', text: 'A known, trusted source signed this file, and it has not changed since.' + LOCK },
-  'ai-success': { title: 'Made with AI, honestly labelled', text: 'A trusted source signed this file and says it was made with AI. It has not changed since.' },
-  'ai-success-durable': { title: 'Made with AI, labelled and backed up', text: 'A trusted source signed this file and says it was made with AI.' + LOCK },
-  warning: { title: 'Signed, but by someone we do not know', text: 'The file has not changed since it was signed, but the signer is not on a trusted list. Judge the source yourself.' },
-  'warning-durable': { title: 'Unknown signer, label backed up', text: 'The file has not changed since it was signed, but the signer is not on a trusted list.' + LOCK },
-  error: { title: 'Changed after signing', text: 'This file is not the same as when it was signed. Do not rely on what its label says.' },
-  'error-durable': { title: 'Changed after signing, original on record', text: 'This file is not the same as when it was signed.' + LOCK },
-  'ai-error': { title: 'Changed after signing', text: 'This file was labelled as made with AI, but it has changed since it was signed. Do not rely on its label.' },
-  revoked: { title: 'Signer\'s certificate revoked', text: 'The issuer of the certificate that signed this file has revoked it, so the signature can no longer be trusted. Do not rely on what its label says.' },
-  stripped: { title: 'Label removed, copy found', text: 'The label is gone from this file, but a public copy matches the picture. Treat it as a strong hint, not proof: this copy may have been changed.' },
-  'stripped-ai': { title: 'Label removed, copy found: made with AI', text: 'The label is gone from this file, but a public copy matches the picture and says it was made with AI. Treat it as a strong hint, not proof.' },
-  'stripped-unknown': { title: 'Label removed, copy found', text: 'The label is gone from this file, but a public copy matches the picture. We could not read the details. Treat it as a strong hint, not proof.' },
-  'stripped-unrecovered': { title: 'Label removed, no copy found', text: 'This file once carried a label, but it was removed and we could not find a copy.' },
-  'no-credentials': { title: 'No label', text: 'This file carries no Content Credentials. That does not mean it is fake: most files have none.' },
-  unavailable: { title: 'We could not check', text: 'Something went wrong on our side, so we could not check this file. This says nothing about the file itself.' }
+/** The colour a badge's pin is filled with. The panel's marks repeat it; they never replace it. */
+export function badgeFill (status: BadgeStatus): string {
+  return FILL[status]
 }
 
-/** Plain words for a badge: a short title and one or two sentences. */
+function markBody (shape: MarkShape): string {
+  if (shape === 'slash') return `<path transform="translate(2 2) scale(0.5)" stroke-width="4.8" d="${SLASH}"/>`
+  if (shape === 'lock' || shape === 'recover' || shape === 'question') return GLYPHS[shape]
+  if (shape in VERDICTS) return VERDICTS[shape as Verdict]
+  if (shape in PANEL_GLYPHS) return PANEL_GLYPHS[shape as PanelGlyph]
+  return ORIGIN_GLYPHS[shape as OriginGlyph]
+}
+
+/**
+ * One shape from this file as a small inline SVG for the panel (#192), drawn
+ * in currentColor so the text around it decides its colour; in icon-only mode
+ * that is the plain text colour. Always shown beside a word, so it is hidden
+ * from screen readers: the word says it.
+ */
+export function markSvg (shape: MarkShape): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-shape="${shape}"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${markBody(shape)}</g></svg>`
+}
+
+/** Plain words for a badge: a short title and one or two sentences, in the reader's language. */
 export function explainBadge (status: BadgeStatus): { title: string, text: string } {
-  return EXPLAIN[status]
+  return { title: t(`badge.${status}.title`), text: t(`badge.${status}.text`) }
 }
 
 /** The badges shown in the legend, in reading order. */

@@ -6,6 +6,7 @@
 import { type CertificateInfoExtended, calculateSha256CertThumbprintFromX5c, PEMtoDER, certificateFromDer, distinguishedNameToString, verifyParentSignedChild } from './certs/certs';
 import { AWAIT_ASYNC_RESPONSE, MSG_ADD_TRUSTLIST, MSG_GET_TRUSTLIST_INFOS, MSG_REMOVE_TRUSTLIST, type MSG_PAYLOAD, LOCAL_TRUST_ANCHOR_LIST_NAME, MSG_TRUSTLIST_UPDATE, LOCAL_TRUST_TSA_LIST_NAME, MSG_ADD_TRUSTFILE, MSG_ADD_TSA_TRUSTFILE , TRUST_DEV_FIXTURES } from './constants';
 import { bytesToBase64, sendMessageToAllTabs } from './utils';
+import { certificateIdentity } from './certs/der';
 
 // Directly import the JSON files (bundled into the JS by Rollup; not shipped
 // as separate files in dist/, so they cannot be enumerated by web pages).
@@ -33,6 +34,7 @@ import defaultAiTrustList from './trust-anchors/ai-trust-list.json';
 // Trusting the Trusteddit-Journalist-Issuer-CA trusts every leaf it issues.
 import trustedditTrustList from './trust-anchors/trusteddit-trust-list.json';
 import trustedditTsaTrustList from './trust-anchors/trusteddit-tsa-trust-list.json';
+import { t } from './i18n'
 
 // valid JWK key types (to adhere to C2PA cert profile: https://c2pa.org/specifications/specifications/2.0/specs/C2PA_Specification.html#_certificate_profile)
 type ValidKeyTypes = 'RSA' /* sha*WithRSAEncryption and id-RSASSA-PSS */ | 'EC' /* ecdsa-with-* */ | 'OKP' /* id-Ed25519 */
@@ -215,7 +217,7 @@ async function storeUpdatedTrustLists (message?: string): Promise<void> {
  */
 export async function addTrustAnchor (pemCert: string, tsa = false): Promise<void> {
   if (pemCert == null || typeof pemCert !== 'string') {
-    throw new Error('Invalid trust anchor')
+    throw new Error(t('trustlist.invalidAnchor'))
   }
 
   const derCert = PEMtoDER(pemCert)
@@ -283,7 +285,7 @@ export async function addTrustList (tl: TrustList): Promise<void> {
   // #124: validate the structure of an imported (untrusted) trust list before
   // it reaches the x509 parser, rather than the previous `typeof tl` no-op.
   if (!validateTrustListShape(tl)) {
-    throw new Error('Invalid trust list')
+    throw new Error(t('trustlist.invalidList'))
   }
 
   await processDownloadedTrustList(tl)
@@ -607,7 +609,7 @@ async function mergeDefaultTrustLists (): Promise<void> {
   // silently persisting an empty trust list.
   if (defaultLoaded === 0) {
     const msg = lastError instanceof Error ? lastError.message : String(lastError)
-    throw new Error(`No default trust lists loaded: ${msg}`)
+    throw new Error(t('trustlist.noDefaults', { error: msg }))
   }
 
   // Only write when the set actually moved: init() runs on every service worker
@@ -678,4 +680,36 @@ export function trustAnchorsPem (trustLists: TrustList[] = globalTrustLists): st
     }
   }
   return [...pems].join('')
+}
+
+/** True when this certificate (base64 DER) is itself one of the signing anchors held. Anchors are not checked for revocation here (#157 covers evicting one). */
+export function isTrustAnchorDer (derB64: string, trustLists: TrustList[] = globalTrustLists): boolean {
+  for (const tl of trustLists ?? []) {
+    if (tl?.name === LOCAL_TRUST_TSA_LIST_NAME) continue
+    for (const entity of tl?.entities ?? []) {
+      for (const key of entity?.jwks?.keys ?? []) if (key?.x5c?.[0] === derB64) return true
+    }
+  }
+  return false
+}
+
+/** The held anchor (base64 DER) that issued this certificate, by issuer name, or null. Lets a live OCSP query carry the issuer when the chain omits it. */
+export async function trustAnchorIssuerOf (derB64: string, trustLists: TrustList[] = globalTrustLists): Promise<string | null> {
+  try {
+    const bin = atob(derB64)
+    const der = Uint8Array.from(bin, (c) => c.charCodeAt(0))
+    const { issuerNameSha256 } = await certificateIdentity(der)
+    for (const tl of trustLists ?? []) {
+      if (tl?.name === LOCAL_TRUST_TSA_LIST_NAME) continue
+      for (const entity of tl?.entities ?? []) {
+        for (const key of entity?.jwks?.keys ?? []) {
+          const anchor = key?.x5c?.[0]
+          if (typeof anchor !== 'string') continue
+          const id = await certificateIdentity(Uint8Array.from(atob(anchor), (c) => c.charCodeAt(0))).catch(() => null)
+          if (id?.subjectNameSha256 === issuerNameSha256) return anchor
+        }
+      }
+    }
+  } catch { /* unreadable certificate: nothing to add */ }
+  return null
 }

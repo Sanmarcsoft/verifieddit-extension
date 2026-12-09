@@ -6,6 +6,12 @@
 import { MSG_DISPLAY_C2PA_OVERLAY, MSG_FORWARD_TO_CONTENT, MSG_UPDATE_FRAME_HEIGHT, MSG_OPEN_OVERLAY, PORT_OVERLAY_FRAME, PORT_RECONNECT_DELAY, MSG_RELAY_READY, RELAY_STATE_ATTR, RELAY_EVENT_ATTR, OVERLAY_HELLO_KEY, MSG_RELAY_CLAIMED } from './constants'
 import { type C2paOverlay } from './webComponents'
 import { type C2paResult } from './c2pa'
+import { localizeDocument, onLocaleChange } from './i18n'
+import { connectHeldPort } from './relayPort'
+
+// The frame's own title; the panel inside redraws itself (LocaleController).
+localizeDocument(document)
+onLocaleChange(() => { localizeDocument(document) })
 
 export interface FrameMessage {
   secret: string
@@ -100,7 +106,9 @@ function connectRelay (): void {
     return
   }
   try {
-    const port = chrome.runtime.connect({ name: PORT_OVERLAY_FRAME })
+    // Held at module scope: WebKit closes a port whose object is collected,
+    // and a local is reachable only from the port's own listeners (#176).
+    const port = connectHeldPort(() => chrome.runtime.connect({ name: PORT_OVERLAY_FRAME }))
     setRelayState('connected')
 
     port.onMessage.addListener((message: { action: string, data: any }) => {

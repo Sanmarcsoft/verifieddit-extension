@@ -222,11 +222,17 @@ async function sigTst (sigTst: { tstTokens: Array<{ val: Uint8Array }> }): Promi
     const tsTinfoData = captures['eContent.octetString']
 
     if (tsTinfoType?.value === TIME_STAMP_TOKEN_OID && tsTinfoData != null) {
-      const tstInfoCaptures = ASN1.parseDERWithTemplate(tsTinfoData.bytes, tstInfoTemplate)
-      const info = tstInfo(tstInfoCaptures)
-      info.certChain = await certificatesFromASN1(captures.certificates)
-      info.signerInfo = signerInfo(captures['signerInfo.signedAttrs'])
-      tokens.push(info as TSTInfo)
+      // One unreadable token is dropped; it must never cost the signature and
+      // its certificate chain (verifieddit-www#612).
+      try {
+        const tstInfoCaptures = ASN1.parseDERWithTemplate(tsTinfoData.bytes, tstInfoTemplate)
+        const info = tstInfo(tstInfoCaptures)
+        info.certChain = await certificatesFromASN1(captures.certificates)
+        info.signerInfo = signerInfo(captures['signerInfo.signedAttrs'])
+        tokens.push(info as TSTInfo)
+      } catch {
+        continue
+      }
     }
   }
   return { tstTokens: tokens }
@@ -343,9 +349,13 @@ function algorithmIdentifier (root: string): Template {
         capture: `${root}.algorithm.oid`
       },
       {
+        // RFC 5280: parameters are OPTIONAL, and absent for ECDSA and often for
+        // SHA-2. Requiring them made Pixel and GreenCheckmark timestamp tokens
+        // fail to parse, which dropped the whole signature (verifieddit-www#612).
         name: `${root}.algorithm.parameters`,
         class: Class.UNIVERSAL,
-        tag: [Tag.NULL, Tag.SEQUENCE]
+        tag: [Tag.NULL, Tag.SEQUENCE],
+        optional: true
       }
     ]
   }

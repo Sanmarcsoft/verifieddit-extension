@@ -6,6 +6,8 @@
 import { Certificate, type DistinguishedName as x509DistinguishedName } from '@fidm/x509'
 import { Buffer } from 'buffer' // required for polyfill
 import { bytesToHex } from '../utils.js'
+import { IS_SAFARI } from '../platform'
+import { verifyRsaPkcs1v15 } from './rsaVerify'
 
 export interface COSE {
   0: Uint8Array
@@ -170,7 +172,17 @@ function publicKeySpkiDer (cert: Certificate): Uint8Array {
  * in all of those contexts (and in bun), and supports ECDSA P-256/384/521 and
  * RSA. The @fidm parse is still used for the CA / issuer guards below.
  */
-export async function verifyParentSignedChild (parentDer: string, childDer: string): Promise<boolean> {
+export interface VerifyOptions {
+  /**
+   * Verify RSA signatures with ./rsaVerify instead of crypto.subtle.importKey.
+   * Always on in Safari builds: importKey for an RSA key traps inside WebKit on
+   * iOS and kills the extension background (#181). Tests set it to exercise
+   * that path in bun.
+   */
+  rsaWithoutImportKey?: boolean
+}
+
+export async function verifyParentSignedChild (parentDer: string, childDer: string, opts: VerifyOptions = {}): Promise<boolean> {
   try {
     const parent = certObjectFromDerBase64(parentDer)
     const child = certObjectFromDerBase64(childDer)
@@ -203,6 +215,9 @@ export async function verifyParentSignedChild (parentDer: string, childDer: stri
       return await crypto.subtle.verify({ name: 'ECDSA', hash: alg.hash }, key, sig, tbs)
     }
 
+    if (IS_SAFARI || opts.rsaWithoutImportKey === true) {
+      return await verifyRsaPkcs1v15(spki, alg.hash, child.signature as Uint8Array, tbs)
+    }
     const key = await crypto.subtle.importKey('spki', spki, { name: 'RSASSA-PKCS1-v1_5', hash: alg.hash }, false, ['verify'])
     return await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, child.signature as Uint8Array, tbs)
   } catch {

@@ -1,5 +1,71 @@
 # CHANGELOG
 
+## v1.7.2 (2026-12-09)
+
+- Opted-in usage statistics are sent again. From 1.4.1 to 1.7.1 every release
+  was built with an empty `TELEMETRY_RELAY_URL`, so the analytics client was
+  inert and even users who turned on "Share anonymous usage statistics" sent
+  nothing. The production build now carries the public relay URL
+  `https://telemetry.verifieddit.com` by default (`scripts/build-env.mjs`),
+  still overridable by environment; e2e, fixture and development builds never
+  point at it. Consent is unchanged: off by default, and nothing is sent unless
+  it is granted (#225).
+- `scripts/check-release-bundle.mjs` refuses a release bundle (folder, zip or
+  xpi) that lacks the relay URL. CI runs it on the production Chrome and
+  Firefox bundles on every pull request and push, and `package-release.sh`,
+  `package-firefox.mjs`, `package-edge.mjs` and `submit-firefox.mjs` run it
+  before packaging or uploading. `test/buildEnv.test.ts` fails if an inlined
+  build variable whose empty value turns a feature off has no release check
+  (AGENTS.md, "Release invariants") (#225).
+- `package-firefox.mjs` and `package-edge.mjs` clean `dist/` before building,
+  so chunks left by an earlier build cannot ride along in a store package.
+- Store listings are unchanged from 1.7.1.
+
+## v1.7.1 (2026-11-26)
+
+- Durable Content Credentials written under the C2PA 2.4 label
+  `c2pa.soft-binding` (value `{alg: "com.adobe.trustmark.Q", blocks: [{scope: {},
+  value: "1*<bits>"}]}`) are recognised: the Identity view names the watermark
+  link, and the registry check derives the 8-hex binding key from the bits
+  before asking the SanMarcSoft Manifest Store. Files signed with the older
+  `c2pa.soft_binding` label and `blocks[].binding.binding_key` read as before
+  (#210).
+- One right-click Verify is enough: on an unsigned or stripped picture the
+  badge no longer disappears after the first Verify (#208).
+- Store listings are unchanged from 1.7.0.
+
+## Unreleased
+
+- The Firefox add-on installs on Firefox for Android 142 and later (#167).
+  Android has no right-click menu for extensions, so there you check a page
+  from the toolbar popup or with auto-scan; the badge, the panel and the
+  verdicts are the same as on desktop. Before this, the background script
+  stopped at the missing menu API on Android and no badge could appear.
+- The extension and the Firefox add-on now speak English, German, Spanish,
+  French and Italian, the same five as the website. The language follows the
+  browser; anything else gets English. A picker in the popup's Options tab (and
+  on the Firefox options page) changes it at once, for the popup, the panel,
+  badges already on a page and the right-click menu, and remembers the choice;
+  "Follow the browser" clears it. The store name and description are localized
+  too. Status codes, export columns and older release notes stay in English.
+- A signer whose certificate has been revoked now turns red even when the file
+  carries no revocation answer of its own (#209). The extension downloads a
+  signed revocation list from `revocation.verifieddit.com` when it starts and
+  every 6 hours, checks our signature on it with a key built into the
+  extension, keeps the last good copy, and compares the signing certificate and
+  every intermediate with it on your device. The request is a plain download
+  that is the same for everyone: no query, no cookies, nothing about the file or
+  the page. A revoked signer reads "Signer's certificate revoked", the same as
+  with a revocation answer stapled into the file. If the list is old, the panel
+  says revocation status is out of date and the file is not marked bad; if there
+  is no list, nothing changes.
+- New opt-in option "Check signer revocation live (Verifieddit)", off by
+  default, in Options (and in the popup's Options tab on Chrome). When on, the
+  signing certificates of a file you check are also sent to
+  `api.verifieddit.com` for a live answer. Only the certificates are sent, never
+  the file, its hash or the page address. With it off, no such request is made.
+- The privacy policy now lists both requests (3.8 and 3.9).
+
 ## v1.3.0
 
 - Added opt-in anonymous usage statistics via a signed telemetry relay (#183).

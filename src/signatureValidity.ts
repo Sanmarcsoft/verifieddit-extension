@@ -44,6 +44,7 @@
  * the dates say, expiry alone never earns red. Red is reserved for the codes
  * that mean a hash or a signature did not match.
  */
+import { t } from './i18n'
 
 /** Everything the expiry decision is allowed to look at. */
 export interface ExpiryEvidence {
@@ -142,9 +143,9 @@ export function expiryReason (v: ExpiryVerdict): string | null {
     case 'covered-trusted':
       return null
     case 'covered-untrusted-tsa':
-      return 'signing certificate has expired; a timestamp places the signature inside its validity period, but the timestamp authority is not one this extension recognises'
+      return t('expiry.untrustedTsa')
     case 'uncovered':
-      return 'signing certificate has expired and no timestamp places the signature inside its validity period'
+      return t('expiry.uncovered')
   }
 }
 

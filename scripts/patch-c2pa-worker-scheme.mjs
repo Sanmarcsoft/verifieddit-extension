@@ -7,7 +7,8 @@
  *       throw new Error(`Worker source URL must use https, but got ${e.protocol}`);
  *
  * We pass chrome.runtime.getURL('c2pa-web.worker.js'), whose protocol is
- * chrome-extension: (or moz-extension: on Firefox). Neither is https:, so
+ * chrome-extension: (moz-extension: on Firefox, safari-web-extension: on
+ * Safari, #168). None is https:, so
  * createC2pa() REJECTS, `c2pa` stays null, and every validation returns "no
  * manifest" — the extension silently reports that signed assets are unsigned.
  * That is the worst possible failure for a provenance verifier, and it is
@@ -32,8 +33,11 @@ import { join } from 'path'
 const DIST = 'node_modules/@contentauth/c2pa-web/dist'
 
 const NEEDLE = 'if (e.protocol !== "https:")'
-const PATCHED = 'if (e.protocol !== "https:" && e.protocol !== "chrome-extension:" && e.protocol !== "moz-extension:")'
-const MARKER = 'moz-extension:'
+const PATCHED = 'if (e.protocol !== "https:" && e.protocol !== "chrome-extension:" && e.protocol !== "moz-extension:" && e.protocol !== "safari-web-extension:")'
+const MARKER = 'safari-web-extension:'
+// What this script wrote before Safari (#168). A node_modules patched by it is
+// upgraded in place rather than reported as "already applied".
+const PREVIOUS = 'if (e.protocol !== "https:" && e.protocol !== "chrome-extension:" && e.protocol !== "moz-extension:")'
 
 const candidates = readdirSync(DIST).filter((f) => f.endsWith('.js'))
 let patched = 0
@@ -47,6 +51,13 @@ for (const file of candidates) {
   if (source.includes(MARKER)) {
     already++
     console.log(`patch-c2pa-worker-scheme: already applied (${file})`)
+    continue
+  }
+
+  if (source.includes(PREVIOUS)) {
+    writeFileSync(path, source.replace(PREVIOUS, PATCHED))
+    patched++
+    console.log(`patch-c2pa-worker-scheme: widened to safari-web-extension: (${file})`)
     continue
   }
 

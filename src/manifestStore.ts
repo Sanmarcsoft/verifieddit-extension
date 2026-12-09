@@ -21,6 +21,7 @@ import { computeDifferenceHash, computePerceptualHash } from './perceptualHash'
 import { MANIFEST_STORE_PROBE_DEFAULT, MANIFEST_STORE_PROBE_KEY } from './constants'
 import { frameFingerprints, videoMiddleFrame } from './videoFrame'
 import { type OtherMatch, type RecoveredCredential } from './recovered'
+import { t } from './i18n'
 
 const MANIFEST_STORE_URL = 'https://manifests.sanmarcsoft.com/v1'
 // No registry request may hang a validation: the service worker is killed when idle.
@@ -271,7 +272,7 @@ export async function recoverVideoByFingerprint (
   try {
     if (!(await checkIsOn(enabled))) return notChecked
     const frame = await grab(blob)
-    if (frame == null) return { ...notChecked, detail: 'this browser could not read the video.' }
+    if (frame == null) return { ...notChecked, detail: t('reason.videoUnreadable') }
     const fp = frameFingerprints(frame)
     for (const picture of [fp.whole, fp.centre]) {
       const credential = await recoverByFingerprint(picture, true)
@@ -300,11 +301,27 @@ export interface RegistryRecord {
 
 const OUR_ALGS = /^(trustmark|com\.adobe\.trustmark\..+)$/
 
+/**
+ * The 8-hex binding key our registry stores, from a C2PA 2.4 TrustMark block
+ * value `<encoding code>*<bits>`. The signer's payload is [4-bit schema version]
+ * [32-bit key][padding] (the signer's
+ * encode_payload), so the key is bits [4:36]. Checked on a real manifest: value
+ * 1*0001010100110000000001110000010000110000000000000000000000000 was signed
+ * with X-TrustMark-Binding-Key 53007043. Anything not exactly that shape is
+ * returned unchanged (the older flat hex key, or a value we cannot read): the
+ * registry then answers for what is written, and nothing is guessed.
+ */
+export function trustmarkKeyOf (value: string): string {
+  const m = /^(\d+)\*([01]+)$/.exec(value)
+  if (m == null || m[2].length < 36) return value
+  return parseInt(m[2].slice(4, 36), 2).toString(16).padStart(8, '0')
+}
+
 export async function checkRegistryRecord (blob: Blob, bindings: readonly SoftBinding[], enabled?: boolean): Promise<RegistryRecord | null> {
   try {
     const binding = bindings.find((b) => OUR_ALGS.test(b.alg))
     if (binding == null || !(await checkIsOn(enabled))) return null
-    const params = new URLSearchParams({ alg: 'trustmark', value: binding.value })
+    const params = new URLSearchParams({ alg: 'trustmark', value: trustmarkKeyOf(binding.value) })
     const response = await fetch(`${MANIFEST_STORE_URL}/matches/byBinding?${params.toString()}`, { credentials: 'omit', signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) })
     if (!response.ok) return null
     const best = (await response.json() as ByBindingResponse)?.matches?.[0]

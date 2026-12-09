@@ -115,7 +115,10 @@ export function isIntegrityFailureCode (code: string | null | undefined): boolea
 /**
  * Classify a node's validation state from an ingredient's own validation data.
  * 'invalid' ONLY on a hard integrity failure (mirrors the overlay's verdict);
- * 'valid' when it carries a manifest; otherwise 'unsigned'.
+ * 'valid' when it names a manifest; otherwise 'unsigned'. 'valid' means only
+ * that a credential is named and no failure is recorded: the source's own bytes
+ * are not in this file and are never hashed. The graph downgrades a named
+ * manifest that is absent from the store to 'unsigned'.
  */
 export function ingredientValidationState (ing: any): ProvenanceValidationState {
   const failures = ing?.validation_results?.activeManifest?.failure
@@ -552,14 +555,18 @@ export function buildProvenanceGraph (store: any, fileName?: string): Provenance
           label: relLabel(rel)
         })
       } else {
-        // Leaf ingredient — no manifest of its own.
+        // Leaf ingredient: no manifest of its own in this store. When it names
+        // one that is absent, nothing here can be read or checked, so it must
+        // not read as carrying a credential (#192 review, R5). A recorded
+        // integrity failure still shows as 'invalid'.
         ingredientCounter++
         const ingId = nextId()
         nodes.push({
           id: ingId,
           manifestKey: null,
           kind: 'ingredient',
-          validationState: vstate,
+          validationState: vstate === 'valid' ? 'unsigned' : vstate,
+          credentialNotIncluded: vstate === 'valid',
           label: sanitizeLabel(truncate(ing?.title ?? `Ingredient ${ingredientCounter}`, 36)),
           title: ing?.title ?? null,
           format: ing?.format ?? null,

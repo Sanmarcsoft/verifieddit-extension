@@ -65,6 +65,8 @@ export interface ProvenanceNode {
   isActive: boolean
   /** True when this node carries its own C2PA manifest. */
   hasManifest: boolean
+  /** A source whose parent names a credential that this file does not carry. */
+  credentialNotIncluded?: boolean
   claimGenerator: string | null
   claimGeneratorTool: string | null
   signer: ProvenanceSigner | null

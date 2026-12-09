@@ -11,11 +11,13 @@ import replace from '@rollup/plugin-replace'
 import terser from '@rollup/plugin-terser'
 import 'dotenv/config'
 import { ESLint } from 'eslint'
+import fs from 'fs'
 import path, { dirname } from 'path'
 import copy from 'rollup-plugin-copy'
 import nodePolyfills from 'rollup-plugin-node-polyfills'
 import typescript from 'rollup-plugin-typescript2'
 import { fileURLToPath } from 'url'
+import { resolveInlinedEnv } from './scripts/build-env.mjs'
 
 // Get the directory name when using ESM
 // eslint-disable-next-line @typescript-eslint/naming-convention
@@ -27,7 +29,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
     - content.js
     - popup.js
 
-  - Copy the dist/chrome folder to dist/firefox
+  - Copy the dist/chrome folder to dist/firefox, and to dist/safari without the
+    offscreen document (#168)
 
   - Copy the browser-specific manifest.json files to their respective folders
 
@@ -40,6 +43,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 */
 
 const DEBUG = process.env.NODE_ENV?.toUpperCase() !== 'PRODUCTION'
+
+// What the bundle sees for each inlined process.env variable (#225). Read
+// after dotenv/config above has loaded any local .env into process.env.
+const INLINED_ENV_VALUES = resolveInlinedEnv(process.env)
 
 const COPYRIGHT = `/*!
 *  Copyright (c) Microsoft Corporation.
@@ -89,13 +96,12 @@ const watch = {
 const makePlugins = (target) => [
   replace({
     preventAssignment: true,
-    // #121: only inline an explicit allowlist of env vars. Spreading the whole
-    // process.env would bake the build machine's secrets (tokens, paths) into
-    // the public CRX. Never add a secret-bearing var here.
-    ...['NODE_ENV', 'AUTO_SCAN', 'TRUST_DEV_FIXTURES', 'TELEMETRY_RELAY_URL'].reduce((acc, key) => {
-      acc[`process.env.${key}`] = JSON.stringify(process.env[key] ?? '')
-      return acc
-    }, {}),
+    // #121: only inline the allowlist in scripts/build-env.mjs. Spreading the
+    // whole process.env would bake the build machine's secrets (tokens, paths)
+    // into the public CRX. Never add a secret-bearing var there.
+    // #225: the values come from resolveInlinedEnv, which gives a production
+    // build the telemetry relay URL by default and keeps it out of test builds.
+    ...Object.fromEntries(Object.entries(INLINED_ENV_VALUES).map(([key, value]) => [`process.env.${key}`, JSON.stringify(value)])),
     'process.env.BROWSER_TARGET': JSON.stringify(target)
   }),
   json(),
@@ -126,6 +132,7 @@ const makePlugins = (target) => [
         '.env',
         'src/manifest.chrome.v3.json',
         'src/manifest.firefox.v3.json',
+        'src/manifest.safari.v3.json',
         'public/options.css',
         'public/options.html',
         'public/popup.css',
@@ -169,8 +176,10 @@ const treeshake = { moduleSideEffects: (id) => /[\\/]src[\\/]/.test(id) }
 /*
   background.js (Chrome v3)
 */
+const chromeEntries = ['src/background.ts', 'src/popup.ts', 'src/options.ts', 'src/c2pa.ts', 'src/overlayFrame.ts', 'src/webComponents.ts', 'src/components/toggle.ts', 'src/diagram.ts']
+
 const backgroundC = {
-  input: ['src/background.ts', 'src/popup.ts', 'src/options.ts', 'src/c2pa.ts', 'src/overlayFrame.ts', 'src/webComponents.ts', 'src/components/toggle.ts', 'src/diagram.ts'],
+  input: chromeEntries,
   treeshake,
   output: {
     dir: 'dist/chrome',
@@ -185,7 +194,10 @@ const backgroundC = {
         { src: 'node_modules/@contentauth/c2pa-web/dist/resources/c2pa_bg.wasm', dest: 'dist/chrome', rename: 'c2pa.wasm' },
         { src: 'dist/chrome', dest: 'dist', rename: 'firefox' },
         { src: 'src/manifest.chrome.v3.json', dest: 'dist/chrome', rename: 'manifest.json' },
-        { src: 'src/manifest.firefox.v3.json', dest: 'dist/firefox', rename: 'manifest.json' }
+        { src: 'src/manifest.firefox.v3.json', dest: 'dist/firefox', rename: 'manifest.json' },
+        // The Safari copy loses offscreen.html again in backgroundSafari below.
+        { src: 'dist/chrome', dest: 'dist', rename: 'safari' },
+        { src: 'src/manifest.safari.v3.json', dest: 'dist/safari', rename: 'manifest.json' }
       ],
       // Wait for the bundle to be written to disk before copying the files, otherwise the firefox folder will be empty
       hook: 'writeBundle'
@@ -214,6 +226,69 @@ const backgroundFF = {
       ]
     }),
     ...makePlugins('firefox')
+  ],
+  onwarn
+}
+
+/*
+  background.js (Safari v3, macOS and iOS, #168)
+
+  Safari takes the Gecko path: it has no chrome.offscreen, and its MV3
+  background is a non-persistent page that can host the c2pa engine directly
+  (ENGINE_IN_BACKGROUND in src/platform.ts).
+*/
+/*
+  Safari has no chrome.offscreen, so the document that hosts the engine for
+  Chrome is removed from the copy; scripts/check-safari-bundle.mjs refuses any
+  file that names it.
+*/
+const dropOffscreenDocument = (dir) => ({
+  name: 'drop-offscreen-document',
+  writeBundle () {
+    fs.rmSync(path.join(dir, 'offscreen.html'), { force: true })
+  }
+})
+
+/*
+  The copy of dist/chrome brings Chrome's page scripts and chunks with it. The
+  Safari build writes its own over the entries but under different chunk hashes,
+  so without this the bundle held two builds of a chunk (chunk-analytics-*.js
+  twice) and Chrome-target scripts nothing loads. Every script the Chrome bundle
+  wrote is removed before the Safari one is written; content.js and inject.js
+  are target-independent IIFEs and stay. scripts/check-safari-bundle.mjs
+  (scriptProblems) refuses a bundle where this regresses.
+*/
+const dropChromeScripts = (dir) => ({
+  name: 'drop-chrome-scripts',
+  buildStart () {
+    if (!fs.existsSync(dir)) return
+    const chromeOutputs = new Set(chromeEntries.map((entry) => path.basename(entry).replace(/\.ts$/, '.js')))
+    for (const name of fs.readdirSync(dir)) {
+      if (chromeOutputs.has(name) || /^chunk-.+\.js$/.test(name)) fs.rmSync(path.join(dir, name), { force: true })
+    }
+  }
+})
+
+const backgroundSafari = {
+  // Chrome's entries without c2pa.ts, which only offscreen.html loads: the
+  // Safari background imports the engine itself.
+  input: chromeEntries.filter((entry) => entry !== 'src/c2pa.ts'),
+  treeshake,
+  output: {
+    dir: 'dist/safari',
+    format: 'esm',
+    ...output
+  },
+  watch,
+  plugins: [
+    alias({
+      entries: [
+        { find: './c2paProxy', replacement: './c2pa' }
+      ]
+    }),
+    dropChromeScripts('dist/safari'),
+    ...makePlugins('safari'),
+    dropOffscreenDocument('dist/safari')
   ],
   onwarn
 }
@@ -251,7 +326,7 @@ const inject = {
   onwarn
 }
 
-export default [content, inject, backgroundC, backgroundFF]
+export default [content, inject, backgroundC, backgroundFF, backgroundSafari]
 
 // eslint-disable-next-line no-unused-vars, @typescript-eslint/no-unused-vars
 function eslint (options = {}) {

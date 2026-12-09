@@ -69,6 +69,11 @@ echo "  OK: dist/chrome contains only shipping artifacts."
 # first line and never ran; see scripts/check-bundle-globals.mjs.
 node scripts/check-bundle-globals.mjs dist/chrome
 
+# A release must carry every value the build inlines to switch a feature on.
+# 1.4.1 to 1.7.1 shipped without the telemetry relay URL (#225); see
+# scripts/check-release-bundle.mjs. It is run again on the finished zip below.
+node scripts/check-release-bundle.mjs dist/chrome
+
 # Step 3: pack the zip. Prefer /usr/bin/zip; fall back to python3 zipfile if missing.
 echo ""
 echo "[package] Step 3/4 — pack the zip"
@@ -125,6 +130,9 @@ print(f'  forbidden patterns inside zip: ', end='')
 bad = [n for n in names if n.endswith('.map') or n.endswith('.ts') or n.endswith('.md') or n == '.git' or n.startswith('node_modules/') or n == 'WEBSTORE_LISTING.md']
 print(f'{len(bad)}  (expect 0)' + (f' — {bad}' if bad else ''))
 PYEOF
+
+# The zip, not just the folder it came from, is what gets uploaded (#225).
+node scripts/check-release-bundle.mjs "${OUT_ZIP}"
 
 echo ""
 echo "[package] DONE."

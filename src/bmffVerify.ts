@@ -23,6 +23,7 @@
 
 import { decode as decodeJumbf, isContentBox, type JumbfBox, type ContentBox } from './certs/jumbf.js'
 import { decode as decodeCbor } from './certs/cbor.js'
+import { t } from './i18n'
 
 /** Anything bytes can be read from by position: a Blob, or a file on a server that allows range requests. */
 export interface ByteSource {
@@ -189,8 +190,8 @@ async function hashPlan (source: ByteSource, boxes: Box[], assertion: HashAssert
   const starts = new Set(boxes.map((b) => b.offset))
   for (const ex of assertion.exclusions) {
     const path = ex.xpath.split('/').filter((p) => p !== '')
-    if (path.length !== 1) return { unsupported: `an exclusion inside a box (${ex.xpath})` }
-    if (ex.version != null || ex.flags != null) return { unsupported: 'an exclusion by box version or flags' }
+    if (path.length !== 1) return { unsupported: t('reason.bmff.nestedExclusion', { xpath: ex.xpath }) }
+    if (ex.version != null || ex.flags != null) return { unsupported: t('reason.bmff.versionExclusion') }
     for (const box of boxes) {
       if (box.type !== path[0]) continue
       if (ex.length != null && ex.length !== box.size) continue
@@ -233,17 +234,17 @@ export async function checkContents (
   try {
     boxes = opts.boxes ?? await topLevelBoxes(source)
   } catch (error) {
-    return { result: 'unsupported', why: `the file's structure could not be read (${error instanceof Error ? error.message : 'unknown'})` }
+    return { result: 'unsupported', why: t('reason.bmff.unreadable', { error: error instanceof Error ? error.message : t('panel.unknown') }) }
   }
   let assertion = opts.assertion
   if (assertion == null) {
     const credential = await readCredentialBox(source, boxes)
-    if (credential == null) return { result: 'unsupported', why: 'the file carries no credential' }
+    if (credential == null) return { result: 'unsupported', why: t('reason.bmff.noCredential') }
     assertion = hashAssertionOf(credential.jumbf) ?? undefined
   }
-  if (assertion == null) return { result: 'unsupported', why: 'the credential has no contents hash this code can read' }
-  if (assertion.merkle) return { result: 'unsupported', why: 'the credential uses per-fragment hashes' }
-  if (assertion.alg !== 'sha256') return { result: 'unsupported', why: `the hash algorithm ${assertion.alg}` }
+  if (assertion == null) return { result: 'unsupported', why: t('reason.bmff.noHash') }
+  if (assertion.merkle) return { result: 'unsupported', why: t('reason.bmff.merkle') }
+  if (assertion.alg !== 'sha256') return { result: 'unsupported', why: t('reason.bmff.alg', { alg: assertion.alg }) }
 
   const plan = await hashPlan(source, boxes, assertion)
   if ('unsupported' in plan) return { result: 'unsupported', why: plan.unsupported }
@@ -256,7 +257,7 @@ export async function checkContents (
     cursor = Math.max(cursor, to)
   }
   if (cursor < source.size) included.push([cursor, source.size])
-  if (included.length === 0) return { result: 'unsupported', why: 'nothing is left to hash' }
+  if (included.length === 0) return { result: 'unsupported', why: t('reason.bmff.nothingLeft') }
 
   // A box position is mixed in when it falls inside an included stretch, or
   // between the first and last of them (a box whose start was cut out by a

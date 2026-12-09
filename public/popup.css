@@ -670,3 +670,119 @@
 /* Recovered from a registry (#184): not a verdict on the file in hand. */
 .status-recovered { background: #1d6fd6; }
 .status-recovered-ai { background: #7c3aed; }
+
+/* Language picker: the first row of Options, so a reader in the wrong language finds it at once. */
+.language-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+}
+.language-row select {
+    font-size: 12px;
+    padding: 2px 4px;
+}
+
+/* ─── Check a link (#169) ───────────────────────────────────────────
+ * The way in on a phone, where there is no right-click. Field and button
+ * are at least 44 px tall (the touch-target minimum on iOS and Android), and
+ * the field's text is 16 px so Safari on iPhone does not zoom in on focus.
+ */
+.paste-section {
+    margin: 0;
+    padding: 10px 12px 12px;
+    border-bottom: 1px solid #e2e8f0;
+}
+.paste-form { margin: 0; }
+.paste-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #1e293b;
+}
+.paste-row {
+    display: flex;
+    gap: 6px;
+}
+.paste-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    font-size: 16px;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #fff;
+}
+.paste-input:focus-visible {
+    outline: 2px solid #0284c7;
+    outline-offset: 1px;
+    border-color: #0284c7;
+}
+.paste-button {
+    min-height: 44px;
+    min-width: 72px;
+    box-sizing: border-box;
+    padding: 0 16px;
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: #0284c7;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.paste-button:hover { background: #0369a1; }
+.paste-button:focus-visible { outline: 2px solid #0f172a; outline-offset: 2px; }
+.paste-button:disabled { opacity: 0.6; cursor: progress; }
+.paste-hint {
+    margin: 6px 0 0;
+    font-size: 11px;
+    color: #64748b;
+}
+.paste-status {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+.paste-status:empty { display: none; }
+.paste-status[data-tone="busy"] { color: #475569; }
+.paste-status[data-tone="error"] { color: #b91c1c; font-weight: 600; }
+/* A small spinner before "Checking ..."; still for anyone who asked for less motion. */
+.paste-status[data-tone="busy"]::before {
+    content: '';
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 6px;
+    vertical-align: -1px;
+    border: 2px solid #cbd5e1;
+    border-top-color: #0284c7;
+    border-radius: 50%;
+    animation: paste-spin 0.8s linear infinite;
+}
+@keyframes paste-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .paste-status[data-tone="busy"]::before { animation: none; }
+}
+.paste-result:empty { display: none; }
+.paste-result { margin-top: 8px; }
+
+/* On a touch screen the popup is a page or a sheet as wide as the screen
+ * (Firefox for Android, Safari on iPhone), not a 400 px box: the fixed size
+ * written on <html> for desktop popups would overflow a 390 px phone. The
+ * query matches devices whose main pointer is a finger, so desktop popups,
+ * which size from that fixed width, are untouched. */
+@media (hover: none) and (pointer: coarse) {
+    html {
+        width: auto !important;
+        height: auto !important;
+    }
+    body { margin: 0; }
+}

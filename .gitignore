@@ -36,3 +36,10 @@ test/media/cards_untrusted.*
 # Playwright output. Written on every e2e run and never committed.
 test-results/
 test/e2e/results/
+
+# Safari (#168): the extension inside the Xcode project is dist/safari, copied
+# there by scripts/build-safari.mjs on every build; xcodebuild output and
+# per-user Xcode state never belong in git.
+safari/Verifieddit/Shared (Extension)/Resources/
+safari/build/
+xcuserdata/

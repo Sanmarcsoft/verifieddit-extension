@@ -14,9 +14,11 @@
  * surfaces cannot drift: whichever you change last wins, and reopening either
  * one reads the stored value back.
  */
-import { AUTO_SCAN_DEFAULT, MSG_AUTO_SCAN_UPDATED, MANIFEST_STORE_PROBE_DEFAULT, MANIFEST_STORE_PROBE_KEY, ICON_ONLY_DEFAULT, ICON_ONLY_KEY } from './constants.js'
+import { AUTO_SCAN_DEFAULT, MSG_AUTO_SCAN_UPDATED, MANIFEST_STORE_PROBE_DEFAULT, MANIFEST_STORE_PROBE_KEY, ICON_ONLY_DEFAULT, ICON_ONLY_KEY, LIVE_OCSP_DEFAULT, LIVE_OCSP_KEY } from './constants.js'
 import { type ToggleSwitch } from './components/toggle.js'
 import { getAnalyticsConsent, setAnalyticsConsent, options_opened } from './analytics.js'
+import { localizeDocument, onLocaleChange } from './i18n'
+import { wireLanguageSwitcher } from './languageSwitcher'
 
 function wireAutoScan (): void {
   const toggle = document.getElementById('toggleAutoScan') as ToggleSwitch | null
@@ -48,6 +50,21 @@ function wireManifestStoreProbe (): void {
   toggle.addEventListener('change', (event) => {
     const checked = (event as CustomEvent).detail.checked
     void chrome.storage.local.set({ [MANIFEST_STORE_PROBE_KEY]: checked })
+  })
+}
+
+function wireLiveOcsp (): void {
+  const toggle = document.getElementById('toggleLiveOcsp') as ToggleSwitch | null
+  if (toggle == null) return
+
+  chrome.storage.local.get(LIVE_OCSP_KEY, (result) => {
+    toggle.checked = result[LIVE_OCSP_KEY] ?? LIVE_OCSP_DEFAULT
+  })
+
+  // Opt-in (#209): the background reads the setting when it would otherwise
+  // send the signing certificates to Verifieddit's API.
+  toggle.addEventListener('change', (event) => {
+    void chrome.storage.local.set({ [LIVE_OCSP_KEY]: (event as CustomEvent).detail.checked === true })
   })
 }
 
@@ -92,6 +109,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const toggle = document.getElementById('toggleManifestStoreProbe') as ToggleSwitch | null
     if (toggle != null) toggle.checked = changes[MANIFEST_STORE_PROBE_KEY].newValue ?? MANIFEST_STORE_PROBE_DEFAULT
   }
+  if (LIVE_OCSP_KEY in changes) {
+    const toggle = document.getElementById('toggleLiveOcsp') as ToggleSwitch | null
+    if (toggle != null) toggle.checked = changes[LIVE_OCSP_KEY].newValue ?? LIVE_OCSP_DEFAULT
+  }
   if (ICON_ONLY_KEY in changes) {
     const toggle = document.getElementById('toggleIconOnly') as ToggleSwitch | null
     if (toggle != null) toggle.checked = changes[ICON_ONLY_KEY].newValue ?? ICON_ONLY_DEFAULT
@@ -103,7 +124,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 })
 
 void options_opened()
+// Words first, from the data-i18n attributes, and again whenever the language changes.
+localizeDocument(document)
+onLocaleChange(() => { localizeDocument(document) })
+wireLanguageSwitcher()
 wireAutoScan()
 wireManifestStoreProbe()
+wireLiveOcsp()
 wireIconOnly()
 wireAnalyticsConsent()
